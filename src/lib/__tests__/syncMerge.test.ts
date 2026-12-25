@@ -22,6 +22,12 @@ describe('mergeSnapshots（PCとスマホの同期）', () => {
         expect(m.best.s1.score).toBe(80);
         expect(m.best.s2.score).toBe(50);
     });
+    it('新しい採点方式の記録は、点数が低くても古い方式より優先する', () => {
+        const old = { ...emptySnapshot(), best: { s1: { score: 90, ghost: [] } } };
+        const now = { ...emptySnapshot(), best: { s1: { score: 60, ghost: [], v: 2 } } };
+        expect(mergeSnapshots(old, now).best.s1.score).toBe(60);
+        expect(mergeSnapshots(now, old).best.s1.score).toBe(60);
+    });
     it('削除のあとで保存し直した曲は残る', () => {
         const m = mergeSnapshots({ ...emptySnapshot(), songs: [{ id: 'b', name: 'B2', updatedAt: 9 }] }, { ...emptySnapshot(), tombstones: { b: 6 } });
         expect(m.songs.map(s => s.name)).toEqual(['B2']);

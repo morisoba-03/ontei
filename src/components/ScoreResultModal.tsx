@@ -26,7 +26,7 @@ const getGrade = (score: number): { letter: string; color: string; bg: string; b
     return { letter: 'F', color: 'text-red-300', bg: 'bg-red-500/20', border: 'border-red-400/50', desc: '要基礎練習' };
 };
 
-const radarLabel = (key: string) => ({ pitch: '音程', stability: '安定性', expressiveness: '表現力', rhythm: 'リズム', technique: '技術' })[key] ?? key;
+const radarLabel = (key: string) => ({ pitch: '音程', stability: '安定性', coverage: '吹けた長さ' })[key] ?? key;
 
 export const ScoreResultModal: React.FC<Props> = ({ result, onClose }) => {
     const grade = getGrade(result.totalScore);
@@ -54,21 +54,19 @@ export const ScoreResultModal: React.FC<Props> = ({ result, onClose }) => {
     const radarData = [
         { label: '音程', val: result.radar.pitch },
         { label: '安定性', val: result.radar.stability },
-        { label: '表現力', val: result.radar.expressiveness },
-        { label: 'リズム', val: result.radar.rhythm },
-        { label: '技術', val: result.radar.technique },
+        { label: '吹けた長さ', val: result.radar.coverage },
     ];
 
     const radius = 80;
     const center = 100;
     const points = radarData.map((d, i) => {
-        const angle = (Math.PI * 2 * i) / 5 - Math.PI / 2;
+        const angle = (Math.PI * 2 * i) / radarData.length - Math.PI / 2;
         const r = (d.val / 100) * radius;
         return `${center + r * Math.cos(angle)},${center + r * Math.sin(angle)}`;
     }).join(' ');
 
     const fullPoints = radarData.map((_, i) => {
-        const angle = (Math.PI * 2 * i) / 5 - Math.PI / 2;
+        const angle = (Math.PI * 2 * i) / radarData.length - Math.PI / 2;
         return `${center + radius * Math.cos(angle)},${center + radius * Math.sin(angle)}`;
     }).join(' ');
 
@@ -152,7 +150,7 @@ export const ScoreResultModal: React.FC<Props> = ({ result, onClose }) => {
                                 <div className="text-[10px] font-bold text-orange-400 uppercase tracking-widest mb-1 flex items-center gap-1">
                                     <AlertCircle size={10} /> 重点強化ポイント
                                 </div>
-                                <div className="text-sm font-bold text-white/90">{radarLabel(worstArea[0])}</div>
+                                <div className="text-sm font-bold text-white/90">{worstArea[1] >= 95 ? '特になし' : radarLabel(worstArea[0])}</div>
                                 <div className="text-lg font-black text-orange-400 leading-none">{worstArea[1]}<span className="text-xs font-normal text-orange-400/60">点</span></div>
                             </div>
                         </div>
@@ -230,7 +228,7 @@ export const ScoreResultModal: React.FC<Props> = ({ result, onClose }) => {
                                         <polygon
                                             key={scale}
                                             points={radarData.map((_, i) => {
-                                                const angle = (Math.PI * 2 * i) / 5 - Math.PI / 2;
+                                                const angle = (Math.PI * 2 * i) / radarData.length - Math.PI / 2;
                                                 const r = scale * radius;
                                                 return `${center + r * Math.cos(angle)},${center + r * Math.sin(angle)}`;
                                             }).join(' ')}
@@ -239,7 +237,7 @@ export const ScoreResultModal: React.FC<Props> = ({ result, onClose }) => {
                                     ))}
                                     <polygon points={points} fill="rgba(99,102,241,0.35)" stroke="#818cf8" strokeWidth="2" />
                                     {radarData.map((d, i) => {
-                                        const angle = (Math.PI * 2 * i) / 5 - Math.PI / 2;
+                                        const angle = (Math.PI * 2 * i) / radarData.length - Math.PI / 2;
                                         const r = radius + 22;
                                         return (
                                             <text key={i} x={center + r * Math.cos(angle)} y={center + r * Math.sin(angle)}
@@ -256,9 +254,9 @@ export const ScoreResultModal: React.FC<Props> = ({ result, onClose }) => {
                         <div className="grid grid-cols-2 gap-2">
                             {radarData.map(d => (
                                 <div key={d.label} className="bg-white/5 px-3 py-2 rounded-xl border border-white/5 flex items-center justify-between">
-                                    <span className="text-xs text-white/50">{d.label}</span>
+                                    <span className="text-xs text-white/50 whitespace-nowrap">{d.label}</span>
                                     <div className="flex items-center gap-1.5">
-                                        <div className="w-16 h-1.5 bg-white/10 rounded-full overflow-hidden">
+                                        <div className="w-7 sm:w-16 h-1.5 bg-white/10 rounded-full overflow-hidden">
                                             <div
                                                 className={cn("h-full rounded-full transition-all",
                                                     d.val >= 85 ? "bg-emerald-400" : d.val >= 65 ? "bg-blue-400" : d.val >= 45 ? "bg-yellow-400" : "bg-red-400"
@@ -277,8 +275,12 @@ export const ScoreResultModal: React.FC<Props> = ({ result, onClose }) => {
                                 <span className="text-sm font-bold text-pink-300">{result.vibratoCount}回</span>
                             </div>
                             <div className="bg-white/5 px-3 py-2 rounded-xl border border-white/5 flex items-center justify-between">
-                                <span className="text-xs text-white/50">正確度</span>
-                                <span className="text-sm font-bold text-emerald-300">{result.radar.pitch}%</span>
+                                <span className="text-xs text-white/50">しゃくり</span>
+                                <span className="text-sm font-bold text-pink-300">{result.scoopCount}回</span>
+                            </div>
+                            <div className="bg-white/5 px-3 py-2 rounded-xl border border-white/5 flex items-center justify-between">
+                                <span className="text-xs text-white/50">表現の加点</span>
+                                <span className="text-sm font-bold text-emerald-300">+{result.bonus}</span>
                             </div>
                         </div>
 

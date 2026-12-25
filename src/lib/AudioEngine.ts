@@ -1,3 +1,5 @@
+import { SCORE_VERSION } from './ScoreAnalyzer';
+import type { AnalysisStamp } from './audio/AnalysisProcessor';
 import type { AudioEngineState, Note, Track, GhostNote, PracticeConfig } from './types';
 import { ScoreAnalyzer } from './ScoreAnalyzer';
 import { Midi } from '@tonejs/midi';
@@ -491,6 +493,7 @@ export class AudioEngine {
 
         // Determine Guide Frequency (God Mode Bias)
         let guideFreq = 0;
+        let graded = true;
         // The mic data captures audio from ~inputLatency seconds ago, and the pitch estimate
         // represents the CENTER of the analysis window (fftSize/2 samples ago — ~85 ms on
         // mobile's 8192 buffer vs ~11 ms on PC's 2048). Look up the guide at that moment.
@@ -505,6 +508,7 @@ export class AudioEngine {
         } else if (Array.isArray(this.state.midiGhostNotes)) {
             const note = this.state.midiGhostNotes.find(n => guideEff >= n.time && guideEff <= n.time + n.duration);
             if (note) {
+                graded = !this.isListenOnly(note);
                 // MIDI to Freq (Apply Octave Offset)
                 const offset = (this.state.guideOctaveOffset * 12) + this.state.transposeOffset;
                 guideFreq = midiToFreq(note.midi + offset, this.state.a4Reference);
@@ -524,7 +528,19 @@ export class AudioEngine {
         }
 
         // Offload analysis to Worker
-        this.analysisProcessor.processAsync(this.micData, guideFreq, minRms, externalRms, this.state.octaveFreeJudge ?? true);
+        // 結果は少し遅れて届くので、「いつの音か」を一緒に渡しておく
+        const at = { time: guideEff, wall: this.audioCtx.currentTime, graded };
+        this.analysisProcessor.processAsync(this.micData, guideFreq, minRms, externalRms, this.state.octaveFreeJudge ?? true, at);
+    }
+
+    /** 自動生成の練習か（曲の演奏ではない） */
+    private isGenerativePractice(): boolean {
+        return this.state.isPracticing && this.state.practiceConfig?.mode !== 'Midi';
+    }
+
+    /** お手本を聴くだけの音か（自動生成の練習の「お手本」側）。吹かなくてよいので採点しない */
+    private isListenOnly(note: { role?: string }): boolean {
+        return note.role === 'call' && this.isGenerativePractice();
     }
 
     /** ピッチ推定が代表する時刻が「今」から何秒前か（＝実際に解析する窓の中心）。描画・ガイド参照の両方で使う */
@@ -535,11 +551,11 @@ export class AudioEngine {
         return win / 2 / sr;
     }
 
-    private handleAnalysisResult(result: { freq: number, conf: number, guideFreq: number, held?: boolean }) {
+    private handleAnalysisResult(result: { freq: number, conf: number, guideFreq: number, held?: boolean, at?: AnalysisStamp }) {
         if (!this.audioCtx) return;
 
         // Use the guideFreq that was computed at analysis time (avoids timing race from re-calculating here)
-        const { freq, conf, guideFreq, held } = result;
+        const { freq, conf, guideFreq, held, at } = result;
 
         // Update Meter Color
         let meterColor = '#00FFFF'; // Default Cyan
@@ -570,11 +586,10 @@ export class AudioEngine {
         this.state.currentMicConf = conf;
 
         // Feed Score Analyzer
-        // hold（つなぎ）フレームは実測でなく直前値の複製なので採点に入れない
-        if (this.state.isPlaying && !held) {
-            const time = this.state.playbackPosition;
-            this.scoreAnalyzer.feed(time, freq, guideFreq);
-            // TODO: Visualize vibrato?
+        // hold（つなぎ）フレームは実測でなく直前値の複製なので、音程は採点せず「吹いていない」と数える
+        // 時刻はお手本を引いた時刻（遅延補正済み）。シーク直後などで、まだ再生していない範囲の音は数えない
+        if (this.state.isPlaying && at?.graded && at.time >= this._scoreFrom) {
+            this.scoreAnalyzer.feed(at.time, held ? 0 : freq, guideFreq, at.wall);
         }
 
         // Update History (Only when playing)
@@ -614,7 +629,8 @@ export class AudioEngine {
                 }
                 ph.splice(lo, 0, entry);
             }
-            if (ph.length > 2000) ph.shift();
+            // 1 曲ぶんを丸ごと残す（毎秒 60 点で約 10 分）。上限を超えたら古い方からまとめて捨てる
+            if (ph.length > 36000) ph.splice(0, 1000);
         }
 
         // Trigger draw if not playing (animation frame handles draw when playing)
@@ -680,7 +696,7 @@ export class AudioEngine {
         this.analysisProcessor.reset();
 
         this.nextPracticeTime = 0;
-        this.nextMetronomeTime = this.audioCtx.currentTime; // Init metronome
+        this.nextMetronomeTime = 0; // 曲の時刻（秒）
         this.nextNoteIndexToSchedule = 0;
         this.practiceBlocksGenerated = 0;
         this.practiceCompletedBlocks = 0;
@@ -711,10 +727,13 @@ export class AudioEngine {
         } else {
             // For generative modes, we must start with fresh slate (except backup is safe)
             this.state.midiGhostNotes = [];
+            this.state.phrases = [];
 
             // Initial Fill for non-Midi modes
             this.updatePracticeQueue();
         }
+
+        this.beginRun();
 
 
         // Start Loop
@@ -779,7 +798,7 @@ export class AudioEngine {
                 const batch = PracticePatternGenerator.generateRandomBatch(
                     generationStart,
                     15, // Generate 15s chunks
-                    this.state.bpm || 120, // Use current BPM
+                    this.songBpm(), // 速さは tempoFactor が受け持つので、曲の時間軸でのテンポを渡す
                     this.state.practiceConfig, // Use stored config
                     this.practiceBlocksGenerated
                 );
@@ -811,18 +830,7 @@ export class AudioEngine {
         if (this.audioCtx.state === 'suspended') this.audioCtx.resume();
 
         this.state.isPlaying = true;
-        this._stopProcessed = false; // 停止フラグをリセット（次回の停止で1回だけ難所検出される）
-        this.state.scoreResult = null; // Clear previous score
-        this.state.noteHeatmap = undefined; // 前回のヒートマップを消去
-        this.scoreAnalyzer.reset();
-
-        // During playback, analysis is driven by the RAF loop.
-        // Pause the setInterval timer to avoid double-analysis.
-        if (this.analysisTimer) {
-            clearInterval(this.analysisTimer);
-            this.analysisTimer = null;
-        }
-        this._lastAnalyzeWall = 0;
+        this.beginRun();
 
         this.lastFrameTime = this.audioCtx.currentTime;
         this.playbackStartPerf = performance.now();
@@ -835,6 +843,31 @@ export class AudioEngine {
     }
 
     private _stopProcessed = false;
+    // この時刻（曲の秒）より前の音は採点しない（再生開始・シーク・ループの頭）
+    private _scoreFrom = 0;
+    // 演奏を始めたときの曲。途中で別の曲を読み込んでも、記録が混ざらないようにする
+    private _runSig = '';
+    private _phraseRun = 0;
+
+    /** 演奏開始時に、前回の採点・フレーズ評価を消し、解析を描画ループ側に一本化する */
+    private beginRun() {
+        this._stopProcessed = false; // 停止フラグをリセット（次回の停止で1回だけ難所検出される）
+        this.state.scoreResult = null; // Clear previous score
+        this.state.noteHeatmap = undefined; // 前回のヒートマップを消去
+        this.scoreAnalyzer.reset();
+        this.processedPhrases.clear();
+        this._scoreFrom = this.state.playbackPosition;
+        this._runSig = this.isGenerativePractice() ? '' : this.songSignature();
+        if (!this.isGenerativePractice()) this.generatePhrases();
+
+        // During playback, analysis is driven by the RAF loop.
+        // Pause the setInterval timer to avoid double-analysis.
+        if (this.analysisTimer) {
+            clearInterval(this.analysisTimer);
+            this.analysisTimer = null;
+        }
+        this._lastAnalyzeWall = 0;
+    }
 
     stopPlayback() {
         // 既に停止処理済みなら何もしない（同フレーム内で複数回呼ばれる対策）
@@ -867,10 +900,11 @@ export class AudioEngine {
             const heatmap = this.scoreAnalyzer.computeHeatmap(this.state.midiGhostNotes);
             this.updateState({ scoreResult: result, noteHeatmap: heatmap.length > 0 ? heatmap : undefined });
             if (heatmap.length > 0 && this.state.showHeatmap) {
-                toast.show('ノートの色は安定度を表します（緑=良 / 赤=要練習）', 'info', { duration: 4000 });
+                toast.show('ノートの色は音程の正確さを表します（緑=良 / 赤=要練習）', 'info', { duration: 4000 });
             }
-            // 自己ベスト更新ならゴーストを保存（練習のランダム生成曲では一致しないため実質スキップ）
-            if (result && result.totalScore > 0 && !this.state.isPracticing) {
+            // 自己ベスト更新ならゴーストを保存。毎回変わる自動生成の練習と、曲の一部だけの演奏は対象外
+            if (result && result.totalScore > 0 && this._runSig && this._runSig === this.songSignature()
+                && this.scoreAnalyzer.playedRatio(this.guideNotes()) >= 0.8) {
                 this.saveBestRunIfImproved(result.totalScore);
             }
 
@@ -879,7 +913,6 @@ export class AudioEngine {
                 setTimeout(() => this.suggestDifficultSection(), 800);
             }
         }
-        this.checkPhraseCompletion();
         // Resume setInterval-based analysis for idle tuner display
         if (this.micAnalyser) this.startAnalysis();
         this.draw();
@@ -911,6 +944,18 @@ export class AudioEngine {
         return '';
     }
 
+    /** 採点・フレーズ分けの基準になるお手本の音（MIDI、無ければ MP3 から抽出した音） */
+    private guideNotes(): import('./types').GhostNote[] {
+        if (this.state.midiGhostNotes.length > 0) return this.state.midiGhostNotes;
+        const track = this.state.melodyTrackIndex !== -1 ? this.state.currentTracks[this.state.melodyTrackIndex] : null;
+        return (track?.notes ?? []).map(n => ({ midi: n.midi, time: n.time, duration: n.duration, role: 'call' }));
+    }
+
+    /** 今のキー・オクターブ設定（半音）。ベスト記録の線がお手本とずれないかの確認に使う */
+    private guideShift(): number {
+        return this.state.guideOctaveOffset * 12 + (this.state.transposeOffset || 0);
+    }
+
     // 曲ロード時に呼び、ベスト記録のゴーストを読み込んで state に反映する。
     async refreshBestGhost() {
         const sig = this.songSignature();
@@ -922,9 +967,13 @@ export class AudioEngine {
         }
         try {
             const best = await storage.loadBestRun(sig);
+            if (sig !== this.songSignature()) return; // 読み込み中に別の曲へ切り替わった
             if (best && Array.isArray(best.ghost)) {
-                this.state.bestGhost = best.ghost as import('./types').PitchPoint[];
-                this.state.bestGhostScore = best.score;
+                // 線は、記録したときと同じキー・オクターブのときだけ重ねる
+                const sameKey = best.shift === undefined || best.shift === this.guideShift();
+                this.state.bestGhost = sameKey ? best.ghost as import('./types').PitchPoint[] : undefined;
+                // 古い採点方式の点数とは比べられないので、点数は出さない
+                this.state.bestGhostScore = best.v === SCORE_VERSION ? best.score : undefined;
             } else {
                 this.state.bestGhost = undefined;
                 this.state.bestGhostScore = undefined;
@@ -940,15 +989,29 @@ export class AudioEngine {
     private async saveBestRunIfImproved(score: number) {
         const sig = this.songSignature();
         if (!sig || score <= 0) return;
-        const prev = this.state.bestGhostScore ?? -1;
-        if (score <= prev) return;
-        // ピッチ軌跡（信頼度のある点のみ）を保存
-        const ghost = this.state.pitchHistory.filter(p => p.conf >= 0.5).map(p => ({ ...p }));
+        const shift = this.guideShift();
+        // ピッチ軌跡（信頼度のある点のみ）。長い曲でも同期が重くならないよう毎秒約 25 点に間引く
+        const ghost: import('./types').PitchPoint[] = [];
+        for (const p of this.state.pitchHistory) {
+            if (p.conf < 0.5 || p.held) continue;
+            const last = ghost[ghost.length - 1];
+            if (last && p.time - last.time < 0.035) continue;
+            ghost.push({
+                time: Math.round(p.time * 1000) / 1000,
+                visOff: p.visOff,
+                freq: Math.round(p.freq * 10) / 10,
+                conf: Math.round(p.conf * 100) / 100,
+            });
+        }
         if (ghost.length < 5) return;
         try {
-            await storage.saveBestRun(sig, { score, ghost });
-            this.state.bestGhost = ghost;
-            this.state.bestGhostScore = score;
+            const best = await storage.loadBestRun(sig);
+            if (best && best.v === SCORE_VERSION && best.score >= score) return;
+            await storage.saveBestRun(sig, { score, ghost, v: SCORE_VERSION, shift });
+            if (sig === this.songSignature()) {
+                this.state.bestGhost = shift === this.guideShift() ? ghost : undefined;
+                this.state.bestGhostScore = score;
+            }
             toast.show(`自己ベスト更新！ スコア ${Math.round(score)}`, 'success', { duration: 3000 });
             this.notify();
         } catch { /* ignore */ }
@@ -986,44 +1049,18 @@ export class AudioEngine {
         badRatio: number;
         avgCents: number;
     }[] {
-        const { pitchHistory, midiGhostNotes, toleranceCents, transposeOffset, measureTimes, guideOctaveOffset } = this.state;
-        const continuous = this.hasContinuousGuide();
-        if (pitchHistory.length < 10 || (midiGhostNotes.length === 0 && !continuous)) return [];
+        const { toleranceCents, measureTimes } = this.state;
+        // 採点と同じ記録を使う（曲の最初から最後まで残っていて、音の変わり目のズレは除いてある）
+        const bad = this.scoreAnalyzer.findBadSpans(toleranceCents || 40);
+        const totalBad = bad.reduce((n, b) => n + b.frames, 0);
+        if (totalBad < 5) return [];
 
-        const badEntries: { time: number; cents: number }[] = [];
-        for (const p of pitchHistory) {
-            if (p.conf < 0.5 || p.time < 0) continue;
-            // p.time = playbackPosition - 0.05 - inputLatency; matches eff = pos + timelineOffsetSec(-0.05)
-            let expectedFreq = 0;
-            if (continuous) {
-                // MP3 折れ線ガイド: 連続曲線から期待周波数を求める（無音区間は対象外）
-                expectedFreq = this.continuousGuideFreqAt(p.time);
-            } else {
-                const note = midiGhostNotes.find(n => p.time >= n.time && p.time <= n.time + n.duration);
-                if (!note) continue;
-                const transposedMidi = note.midi + (guideOctaveOffset * 12) + (transposeOffset || 0);
-                expectedFreq = midiToFreq(transposedMidi, this.state.a4Reference);
-            }
-            if (expectedFreq <= 0) continue;
-            const cents = 1200 * Math.log2(p.freq / expectedFreq);
-            if (Math.abs(cents) > toleranceCents) badEntries.push({ time: p.time, cents });
+        // 近い箇所（1.5 秒以内）はひとまとめにする
+        const clusters: (typeof bad)[] = [];
+        for (const b of bad) {
+            const c = clusters[clusters.length - 1];
+            if (c && b.start - Math.max(...c.map(x => x.end)) < 1.5) c.push(b); else clusters.push([b]);
         }
-
-        if (badEntries.length < 5) return [];
-        badEntries.sort((a, b) => a.time - b.time);
-
-        // 連続する悪フレームを 1.5 秒以内のギャップでクラスター化
-        const clusters: { time: number; cents: number }[][] = [];
-        let current: typeof badEntries = [badEntries[0]];
-        for (let i = 1; i < badEntries.length; i++) {
-            if (badEntries[i].time - badEntries[i - 1].time < 1.5) {
-                current.push(badEntries[i]);
-            } else {
-                if (current.length >= 3) clusters.push(current);
-                current = [badEntries[i]];
-            }
-        }
-        if (current.length >= 3) clusters.push(current);
 
         // 前後 2 小節を含む範囲を計算
         const ext = (t: number, dir: -1 | 1): number => {
@@ -1038,17 +1075,16 @@ export class AudioEngine {
             return measureTimes[tgt];
         };
 
-        const totalBad = badEntries.length;
-        return clusters.map(c => {
-            const start = c[0].time;
-            const end = c[c.length - 1].time;
-            const avgCents = c.reduce((s, e) => s + Math.abs(e.cents), 0) / c.length;
+        return clusters.map(c => ({ c, frames: c.reduce((n, b) => n + b.frames, 0) })).filter(x => x.frames >= 3).map(({ c, frames }) => {
+            const start = c[0].start;
+            const end = Math.max(...c.map(b => b.end));
+            const avgCents = c.reduce((sum, b) => sum + b.avgCents * b.frames, 0) / frames;
             return {
                 start,
                 end,
                 extendedStart: ext(start, -1),
                 extendedEnd: ext(end, 1),
-                badRatio: c.length / Math.max(1, totalBad),
+                badRatio: frames / totalBad,
                 avgCents,
             };
         }).sort((a, b) => b.badRatio - a.badRatio);
@@ -1149,33 +1185,33 @@ export class AudioEngine {
         return true;
     }
 
-    private checkPhraseCompletion() {
+    /** 吹き終えたフレーズを評価する。atEdge = ループの終端（これ以上待っても音は届かない） */
+    private checkPhraseCompletion(atEdge = false) {
         if (!this.state.isPlaying || !this.scoreAnalyzer || this.state.phrases.length === 0) return;
 
         const currentPos = this.state.playbackPosition;
-        // Check processing delay buffer (0.1s after end)
-        const delay = 0.1;
+        // マイク遅延と解析のぶん、最後の音が届くのを待ってから評価する
+        const delay = atEdge ? 0 : this.viewLagSec() + 0.15;
 
         for (const phrase of this.state.phrases) {
             if (this.processedPhrases.has(phrase.id)) continue;
 
-            if (currentPos > phrase.endTime + delay) {
+            // ループの終端では、フレーズの途中でもその周に吹いた分を評価する
+            if (atEdge ? phrase.startTime < currentPos : currentPos > phrase.endTime + delay) {
                 // Phrase finished
                 this.processedPhrases.add(phrase.id);
 
                 // In practice mode, skip scoring for call-only phrases (player is listening, not playing)
-                const isCallOnly = this.state.isPracticing && phrase.notes.every(n => n.role === 'call');
-                if (!isCallOnly) {
-                    const result = this.scoreAnalyzer.summarize([phrase]);
-                    if (result.phraseScores.length > 0) {
-                        const phraseResult = result.phraseScores[0];
-                        console.log(`Phrase finished: ${phraseResult.evaluation} (${phraseResult.score})`);
-                        this.updateState({ lastPhraseResult: phraseResult });
+                if (!phrase.notes.every(n => this.isListenOnly(n))) {
+                    const phraseResult = this.scoreAnalyzer.scorePhrase(phrase);
+                    if (phraseResult) {
+                        // 同じフレーズを繰り返しても毎回演出が出るよう、回ごとに別の id にする
+                        this.updateState({ lastPhraseResult: { ...phraseResult, phraseId: `${phrase.id}#${++this._phraseRun}` } });
                     }
                 }
 
                 // Analyze LongTone stability for resp phrases (feature ③)
-                if (this.state.isPracticing && phrase.notes.some(n => n.role === 'resp' && n.duration >= 2.0)) {
+                if (this.state.isPracticing && phrase.notes.some(n => n.role === 'resp' && n.duration >= 1.2)) {
                     this.analyzeLongToneStability(phrase);
                 }
 
@@ -1188,7 +1224,7 @@ export class AudioEngine {
                     const maxBpm = 200;
                     if (this.practiceCompletedBlocks % every === 0) {
                         const newBpm = Math.min(maxBpm, this.state.bpm + step);
-                        this.updateState({ bpm: newBpm, tempoFactor: newBpm / (this.state.baseBpm || newBpm) });
+                        this.updateState({ bpm: newBpm, tempoFactor: newBpm / this.songBpm() });
                         toast.show(`テンポ上昇: ${newBpm} BPM`, 'info', { duration: 2000 });
                     }
                 }
@@ -1197,11 +1233,12 @@ export class AudioEngine {
     }
 
     private analyzeLongToneStability(phrase: import('./types').Phrase) {
-        const respNote = phrase.notes.find(n => n.role === 'resp' && n.duration >= 2.0);
+        const respNote = phrase.notes.find(n => n.role === 'resp' && n.duration >= 1.2);
         if (!respNote) return;
         const targetFreq = midiToFreq(respNote.midi + (this.state.guideOctaveOffset * 12) + (this.state.transposeOffset || 0), this.state.a4Reference);
         const pts = this.state.pitchHistory.filter(p =>
-            p.conf >= 0.5 && p.time >= respNote.time && p.time <= respNote.time + respNote.duration
+            // 吹き始めと終わりの 0.15 秒は音が定まらないので除く
+            p.conf >= 0.5 && !p.held && p.time >= respNote.time + 0.15 && p.time <= respNote.time + respNote.duration - 0.15
         );
         if (pts.length < 5) return;
         const centsArr = pts.map(p => 1200 * Math.log2(p.freq / targetFreq));
@@ -1216,7 +1253,7 @@ export class AudioEngine {
         else if (stdDev < 30 && Math.abs(mean) < 35) rating = '○ 良好';
         else if (stdDev < 50) rating = '△ 普通';
         const driftStr = Math.abs(drift) > 8
-            ? (drift > 0 ? ` ／ 後半↓${drift.toFixed(0)}¢` : ` ／ 後半↑${Math.abs(drift).toFixed(0)}¢`)
+            ? (drift > 0 ? ` ／ 後半↑${drift.toFixed(0)}¢` : ` ／ 後半↓${Math.abs(drift).toFixed(0)}¢`)
             : '';
         toast.show(`ロングトーン ${rating}  安定度±${stdDev.toFixed(0)}¢${driftStr}`, 'info', { duration: 4000 });
     }
@@ -1307,7 +1344,9 @@ export class AudioEngine {
         }
 
         // Allow phrases to be re-evaluated when seeking back over them
-        this.processedPhrases.clear();
+        // ただし、移動先より前で終わっているフレーズは評価し直さない
+        this._scoreFrom = newTime;
+        this.processedPhrases = new Set(this.state.phrases.filter(p => p.endTime <= newTime).map(p => p.id));
     }
 
     private _isSeeking = false;
@@ -1395,6 +1434,7 @@ export class AudioEngine {
             this.analysisProcessor.reset();
         }
 
+        const shiftBefore = this.guideShift();
         this.state = { ...this.state, ...updates };
 
         // Seek detection
@@ -1423,12 +1463,10 @@ export class AudioEngine {
             this.melodyGain.gain.setTargetAtTime(updates.guideVolume, this.audioCtx?.currentTime || 0, 0.05);
         }
 
-        // guideOctaveOffset / transposeOffset が変わったらゴーストをクリア。
-        // 保存時と異なるオクターブ/キー設定でゴーストが表示されると位置がずれて混乱を招くため。
-        if ((updates.guideOctaveOffset !== undefined && updates.guideOctaveOffset !== this.state.guideOctaveOffset) ||
-            (updates.transposeOffset !== undefined && updates.transposeOffset !== this.state.transposeOffset)) {
+        // キーやオクターブが変わったら、ベスト記録の線を読み直す（記録時と違う設定なら隠し、戻せばまた出す）
+        if (this.guideShift() !== shiftBefore) {
             this.state.bestGhost = undefined;
-            this.state.bestGhostScore = undefined;
+            this.refreshBestGhost();
         }
 
         // Auto-save on relevant changes
@@ -1470,6 +1508,7 @@ export class AudioEngine {
         // Loop Practice: Auto-rewind if past loop end
         if (this.state.loopEnabled && this.state.loopEnd > this.state.loopStart) {
             if (this.state.playbackPosition >= this.state.loopEnd) {
+                this.checkPhraseCompletion(true);
                 // 連続練習プレイリストが有効なら次区間へ進める（進めたら巻き戻し不要）
                 if (!this.advancePlaylistIfActive()) {
                     this.state.playbackPosition = this.state.loopStart;
@@ -1525,6 +1564,7 @@ export class AudioEngine {
         }
 
         this.scheduleMetronome();
+        this.checkPhraseCompletion();
 
         // Mic analysis: RAF-synchronized rate-limiting.
         // Replaces setInterval during playback so analysis is always in sync with the render frame,
@@ -1543,10 +1583,15 @@ export class AudioEngine {
         this.reqFrameId = requestAnimationFrame(() => this.loop());
     }
 
+    /** 曲の時間軸でのテンポ。実際の速さ（state.bpm）から再生速度の倍率を除いたもの */
+    private songBpm(): number {
+        return (this.state.bpm || 120) / (this.state.tempoFactor || 1);
+    }
+
     // テンポマップから指定時刻のBPMを取得（テンポチェンジ未満の最後のエントリ）
     getBpmAt(time: number): number {
         const map = this.state.tempoMap;
-        if (!map || map.length === 0) return this.state.bpm || 120;
+        if (!map || map.length === 0) return this.songBpm();
         let bpm = map[0].bpm;
         for (let i = 0; i < map.length; i++) {
             if (map[i].time <= time) bpm = map[i].bpm;
@@ -2167,45 +2212,35 @@ export class AudioEngine {
     }
 
     generatePhrases() {
-        const notes = this.state.midiGhostNotes.sort((a, b) => a.time - b.time);
-        if (notes.length === 0) return;
-
+        const generative = this.isGenerativePractice();
+        // お手本側と演奏側が交互に並ぶ練習では、入れ替わりでも区切る
+        const notes = [...this.guideNotes()].sort((a, b) => a.time - b.time);
         const phrases: import('./types').Phrase[] = [];
-        let currentNotes: import('./types').GhostNote[] = [];
-        let phraseStartTime = notes[0].time;
+        let cur: import('./types').GhostNote[] = [];
+        let end = 0;
 
-        const GAP_THRESHOLD = 1.5; // seconds
-        // In practice mode, also split when call→resp or resp→call role changes
-        const hasRoleMix = notes.some(n => n.role === 'resp');
+        const flush = () => {
+            if (cur.length === 0) return;
+            // id は開始位置から作る（練習曲を継ぎ足して作り直しても、評価済みのフレーズを見分けられる）
+            phrases.push({ id: `p${cur[0].time.toFixed(3)}`, startTime: cur[0].time, endTime: end, notes: cur });
+            cur = [];
+        };
 
-        for (let i = 0; i < notes.length; i++) {
-            const note = notes[i];
-            currentNotes.push(note);
-
-            const nextNote = notes[i + 1];
-
-            const roleChange = hasRoleMix && !!nextNote && note.role !== nextNote.role;
-            const shouldSplit = !nextNote ||
-                (nextNote.time - (note.time + note.duration) > GAP_THRESHOLD) ||
-                roleChange;
-
-            if (shouldSplit) {
-                const phraseEndTime = note.time + note.duration;
-                phrases.push({
-                    id: crypto.randomUUID(),
-                    startTime: phraseStartTime,
-                    endTime: phraseEndTime,
-                    notes: [...currentNotes],
-                });
-
-                currentNotes = [];
-                if (nextNote) {
-                    phraseStartTime = nextNote.time;
-                }
+        for (const note of notes) {
+            if (cur.length > 0) {
+                const gap = note.time - end;
+                const len = end - cur[0].time;
+                const split = generative
+                    ? gap > 1.5 || note.role !== cur[cur.length - 1].role
+                    // 曲: 休符で区切る。短すぎる断片と、いつまでも終わらない長いフレーズは作らない
+                    : gap > 1.5 || (gap >= 0.4 && len >= 2) || (gap >= 0.1 && len >= 8) || len >= 16;
+                if (split) flush();
             }
+            end = cur.length > 0 ? Math.max(end, note.time + note.duration) : note.time + note.duration;
+            cur.push(note);
         }
+        flush();
 
-        console.log(`Generated ${phrases.length} phrases`);
         this.updateState({ phrases });
     }
 

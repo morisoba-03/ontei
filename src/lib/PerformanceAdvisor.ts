@@ -9,7 +9,7 @@ export interface ExpertAdvice {
 const pick = (arr: string[]) => arr[Math.floor(Math.random() * arr.length)];
 
 export class PerformanceAdvisor {
-    analyze(frames: ScoreFrame[], vibratoCount: number): ExpertAdvice[] {
+    analyze(frames: ScoreFrame[], vibratoCount: number, stability: number): ExpertAdvice[] {
         const valid = frames.filter(f => f.userPitch > 0 && f.guidePitch > 0);
         if (valid.length < 10) return [];
 
@@ -156,18 +156,8 @@ export class PerformanceAdvisor {
         }
 
         // ── 5. ピッチの揺れ（安定性） ──────────────────────────────────
-        const winSize = 30;
-        let highJitterCount = 0, winCount = 0;
-        for (let i = winSize; i < valid.length; i += winSize) {
-            const win = valid.slice(i - winSize, i);
-            const wDiffs = win.map(f => f.diffCents);
-            const mean = wDiffs.reduce((a, b) => a + b, 0) / wDiffs.length;
-            const std = Math.sqrt(wDiffs.reduce((a, b) => a + (b - mean) ** 2, 0) / wDiffs.length);
-            winCount++;
-            if (std > 40) highJitterCount++;
-        }
-        const jitterRate = winCount > 0 ? highJitterCount / winCount : 0;
-        if (jitterRate > 0.45) {
+        // 音ごとに測った安定性（お手本とのズレや音の変わり目は含まない）
+        if (stability < 50) {
             advice.push({
                 category: 'stability', level: 'warning',
                 message: pick([
@@ -178,7 +168,7 @@ export class PerformanceAdvisor {
                     '細かい音のブレがあります。体全体をリラックスさせ、特に肩・首の緊張を解いてみましょう。',
                 ])
             });
-        } else if (jitterRate > 0.25) {
+        } else if (stability < 75) {
             advice.push({
                 category: 'stability', level: 'info',
                 message: pick([
@@ -235,11 +225,7 @@ export class PerformanceAdvisor {
         }
 
         // ── 8. 安定性が高い場合の称賛 ────────────────────────────────────
-        const nonVibFrames = valid.filter(f => !f.hasVibrato);
-        const stableRate = nonVibFrames.length > 0
-            ? nonVibFrames.filter(f => f.isStable).length / nonVibFrames.length
-            : 0;
-        if (stableRate > 0.82 && jitterRate <= 0.2) {
+        if (stability >= 90) {
             advice.push({
                 category: 'stability', level: 'positive',
                 message: pick([

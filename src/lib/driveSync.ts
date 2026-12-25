@@ -175,7 +175,7 @@ async function applyLocal(before: SyncSnapshot, merged: SyncSnapshot) {
     const alive = new Set(merged.songs.map(s => s.id));
     for (const s of before.songs) if (!alive.has(s.id)) await storage.deleteSongMidi(s.id).catch(() => {});
     for (const [sig, r] of Object.entries(merged.best)) {
-        if (!before.best[sig] || before.best[sig].score !== r.score) await storage.saveBestRun(sig, r, { fromSync: true });
+        if (!before.best[sig] || before.best[sig].score !== r.score || before.best[sig].v !== r.v) await storage.saveBestRun(sig, r, { fromSync: true });
     }
     if (merged.oct) await storage.saveSongOctaves(merged.oct, { fromSync: true });
     await storage.saveTombstones(merged.tombstones);

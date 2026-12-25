@@ -194,14 +194,13 @@ export function HelpModal({ onClose }: HelpModalProps) {
                                     <Trophy className="w-5 h-5 text-yellow-400" />
                                     採点の見方
                                 </h3>
-                                <p className="text-sm text-white/60 mb-4">練習後に「結果」ボタンを押すと、5つの指標でレーダーチャート採点が表示されます。</p>
+                                <p className="text-sm text-white/60 mb-4">練習後に「結果」ボタンを押すと、3つの指標での採点が表示されます。音の変わり目の一瞬は採点しません。</p>
                                 <div className="space-y-3">
                                     {[
-                                        { label: '音程', color: 'text-blue-400', desc: 'ガイドの音程と自分の吹いた音程がどれだけ一致しているかを表します。最も基本的な指標です。' },
-                                        { label: '安定性', color: 'text-green-400', desc: '音程のブレや揺れが少なく、安定して発音できているかを評価します。' },
-                                        { label: '表現力', color: 'text-pink-400', desc: 'ビブラートなど音の表情豊かさを評価します。単調すぎず、かつ揺れすぎないバランスが高得点のポイントです。' },
-                                        { label: 'リズム', color: 'text-orange-400', desc: '音の開始タイミングがガイドとどれだけ合っているかを評価します。' },
-                                        { label: '技術', color: 'text-purple-400', desc: '音程変化の追従精度や音の切り替わりの鋭さなどを総合的に評価します。' },
+                                        { label: '音程', color: 'text-blue-400', desc: 'ガイドの音程と自分の吹いた音程がどれだけ一致しているかを表します。25 セント以内のズレは満点で、そこから離れるほど下がります。' },
+                                        { label: '安定性', color: 'text-green-400', desc: '一つの音の中での細かい揺れの少なさです。お手本より高い・低いは関係なく、ビブラートも揺れには数えません。' },
+                                        { label: '吹けた長さ', color: 'text-orange-400', desc: 'お手本の音が鳴る時間のうち、実際に吹けていた割合です。短い息継ぎでは下がりません。総合点にはこの割合を掛けるので、吹けない音が多いほど大きく下がります。' },
+                                        { label: '表現の加点', color: 'text-pink-400', desc: 'ビブラートとしゃくりは 1 回につき 1 点、最大 5 点まで加点されます。使わなくても、正確に吹けば満点が取れます。' },
                                     ].map(({ label, color, desc }) => (
                                         <div key={label} className="bg-white/5 border border-white/10 rounded-xl p-4">
                                             <div className={cn("font-bold text-base mb-1", color)}>{label}</div>
@@ -217,7 +216,7 @@ export function HelpModal({ onClose }: HelpModalProps) {
                                     ヒートマップ（ノート色分け）
                                 </h3>
                                 <p className="text-sm text-white/70 ml-2">
-                                    演奏を止めると、各ノートが安定度に応じて色分けされます。
+                                    演奏を止めると、各ノートが音程の正確さに応じて色分けされます。
                                     <span className="text-green-400 font-medium"> 緑＝よく合っている</span>、
                                     <span className="text-red-400 font-medium"> 赤＝要練習</span> です。
                                     どのフレーズが苦手かが一目で分かります（設定でON/OFF）。
