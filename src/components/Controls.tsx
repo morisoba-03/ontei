@@ -293,6 +293,21 @@ export function Controls({ onOpenSettings, onOpenPractice, onRecordingComplete, 
                     </button>
                 </div>
 
+                {/* かんたん表示でも、ループ中は必ず抜けられるようにする */}
+                {simple && loopEnabled && (
+                    <button
+                        onClick={() => {
+                            audioEngine.clearPlaylist();
+                            audioEngine.updateState({ loopEnabled: false });
+                        }}
+                        className="flex items-center gap-1.5 px-3 py-2 rounded-lg border bg-orange-500/20 border-orange-500/40 text-orange-300 text-xs font-bold shrink-0"
+                        title="ループを解除して、曲の続きを演奏する"
+                    >
+                        <X className="w-4 h-4" />
+                        ループ解除
+                    </button>
+                )}
+
                 {!simple && (<>
                 {/* Loop Toggle */}
                 <button

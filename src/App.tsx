@@ -8,6 +8,7 @@ import { ScoreResultModal } from './components/ScoreResultModal';
 import { RecordingPlayer } from './components/RecordingPlayer';
 import { ResetConfirmModal } from './components/ResetConfirmModal';
 import { ToastContainer } from './components/Toast';
+import { toast } from './lib/toast';
 import { PitchIndicator } from './components/PitchIndicator';
 import { PresetSongModal } from './components/PresetSongModal';
 import { SaveSongModal } from './components/SaveSongModal';
@@ -48,6 +49,8 @@ function App() {
   const micChevronRef = useRef<HTMLButtonElement>(null);
   const [recordingBlob, setRecordingBlob] = useState<Blob | null>(null);
   const [state, setState] = useState(audioEngine.state);
+  // 点が付いたとき。0 点でも、お手本の拾い込みの説明があるときは開ける
+  const hasResult = !!state.scoreResult && (state.scoreResult.totalScore > 0 || !!state.scoreResult.bleed);
   const [isMicOn, setIsMicOn] = useState(!!audioEngine.micStream);
 
   const handleWelcomeClose = () => {
@@ -208,15 +211,15 @@ function App() {
             )}
 
             <button
-              onClick={() => state.scoreResult && state.scoreResult.totalScore > 0 && setShowResult(true)}
-              disabled={!state.scoreResult || state.scoreResult.totalScore <= 0}
-              className={`h-11 w-12 md:w-14 rounded-lg text-[9px] md:text-[10px] transition-all border flex flex-col items-center justify-center gap-0.5 leading-none p-1 ${state.scoreResult && state.scoreResult.totalScore > 0
+              onClick={() => hasResult && setShowResult(true)}
+              disabled={!hasResult}
+              className={`h-11 w-12 md:w-14 rounded-lg text-[9px] md:text-[10px] transition-all border flex flex-col items-center justify-center gap-0.5 leading-none p-1 ${hasResult
                 ? "bg-yellow-500/20 text-yellow-300 border-yellow-500/30 hover:bg-yellow-500/30 cursor-pointer"
                 : "bg-gray-800/50 text-gray-500 border-gray-700/50 cursor-not-allowed opacity-70"
                 }`}
-              title={state.scoreResult && state.scoreResult.totalScore > 0 ? "結果を見る" : "まだ結果がありません"}
+              title={hasResult ? "結果を見る" : "まだ結果がありません"}
             >
-              <Trophy className={`w-5 h-5 ${state.scoreResult && state.scoreResult.totalScore > 0 ? 'text-yellow-300' : 'text-gray-500'}`} />
+              <Trophy className={`w-5 h-5 ${hasResult ? 'text-yellow-300' : 'text-gray-500'}`} />
               <span>結果</span>
             </button>
           </div>
@@ -323,7 +326,7 @@ function App() {
         {showResult && state.scoreResult && (
           <ScoreResultModal
             result={state.scoreResult}
-            onClose={() => setShowResult(false)}
+            onClose={() => { toast.clear(); setShowResult(false); }}
           />
         )}
 
@@ -382,7 +385,7 @@ function App() {
         />
       )}
       {/* Toast Notifications */}
-      <ToastContainer />
+      <ToastContainer hidden={showResult && !!state.scoreResult} />
 
       {/* Mic device dropdown — fixed position to escape overflow-hidden top bar */}
       {showMicSelector && micDropdownPos && (

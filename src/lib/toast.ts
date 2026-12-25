@@ -44,6 +44,8 @@ export const toast = {
             notifyListeners();
         }, duration);
     },
+    /** 出ているお知らせをすべて消す（画面を切り替えたとき、古い内容を残さないため） */
+    clear: () => { toasts = []; notifyListeners(); },
     success: (message: string) => toast.show(message, 'success'),
     error: (message: string) => toast.show(message, 'error'),
     warning: (message: string) => toast.show(message, 'warning'),

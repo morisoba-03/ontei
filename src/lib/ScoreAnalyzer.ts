@@ -1,4 +1,14 @@
 
+/** 直したい音。同じ高さで同じ外し方をした箇所を 1 つにまとめたもの */
+export interface FixSpot {
+    guidePitch: number; // お手本の高さ（Hz）
+    kind: 'high' | 'low' | 'unsteady' | 'missing';
+    cents: number;      // 平均のズレ（missing では 0）
+    count: number;      // 何か所あったか
+    start: number;      // いちばん大きく外した箇所
+    end: number;
+}
+
 /** 採点方式の版。自己ベストは同じ版どうしでだけ比べる（1 = 〜v1.5.2、2 = 満点が取れる方式） */
 export const SCORE_VERSION = 2;
 
@@ -44,6 +54,8 @@ export interface ScoreResult {
     phraseScores: import('./types').PhraseResult[];
     weakNotes: { noteIndex: number; diff: number; count: number }[];
     // 反復練習のための苦手区間（複数）
+    // 直すと点がいちばん伸びる音（多くて 3 つ）
+    fixSpots?: (FixSpot & { practiceStart: number; practiceEnd: number })[];
     // ループ練習で、最後の 1 周だけを採点した結果か
     looped?: boolean;
     // スピーカーのお手本をマイクが拾っていたか（点数には入れていない）
@@ -310,6 +322,45 @@ export class ScoreAnalyzer {
             }
         }
         return out.sort((a, b) => a.start - b.start);
+    }
+
+    /** 直すと点がいちばん伸びる音を選ぶ（失った点の大きい順） */
+    findFixSpots(limit = 3): FixSpot[] {
+        const { FULL_CENTS, ZERO_CENTS } = ScoreAnalyzer;
+        const groups = new Map<string, FixSpot & { loss: number; worst: number; frames: number }>();
+        for (const seg of this.segments()) {
+            const core = this.core(seg);
+            if (core.length < 3) continue;
+            const voiced = core.filter(f => f.userPitch > 0);
+            let kind: FixSpot['kind'], loss: number, cents = 0;
+            if (voiced.length < core.length * 0.5) {
+                kind = 'missing';
+                loss = core.length - voiced.length;
+            } else {
+                const lost = mean(voiced.map(f =>
+                    Math.max(0, Math.min(1, (Math.abs(judged(f)) - FULL_CENTS) / (ZERO_CENTS - FULL_CENTS)))));
+                if (lost < 0.3) continue;
+                cents = mean(voiced.map(judged));
+                kind = cents > 20 ? 'high' : cents < -20 ? 'low' : 'unsteady';
+                loss = lost * voiced.length;
+            }
+            const pitches = core.map(f => f.guidePitch).sort((a, b) => a - b);
+            const guidePitch = pitches[pitches.length >> 1];
+            const key = `${Math.round(12 * Math.log2(guidePitch / 440))}${kind}`;
+            const g = groups.get(key);
+            const place = { start: seg[0].time, end: seg[seg.length - 1].time };
+            if (!g) {
+                groups.set(key, { guidePitch, kind, cents, count: 1, ...place, loss, worst: loss, frames: core.length });
+                continue;
+            }
+            g.cents = (g.cents * g.frames + cents * core.length) / (g.frames + core.length);
+            g.frames += core.length;
+            g.count++;
+            g.loss += loss;
+            if (loss > g.worst) Object.assign(g, place, { worst: loss });
+        }
+        return [...groups.values()].sort((a, b) => b.loss - a.loss).slice(0, limit)
+            .map(({ guidePitch, kind, cents, count, start, end }) => ({ guidePitch, kind, cents, count, start, end }));
     }
 
     private analyzeWeakNotes(frames: ScoreFrame[]): { noteIndex: number; diff: number; count: number }[] {

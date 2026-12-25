@@ -2,8 +2,9 @@
 import { useState } from 'react';
 import type { ScoreResult } from '../lib/ScoreAnalyzer';
 import { audioEngine } from '../lib/AudioEngine';
+import { noteName, pitchClassNames } from '../lib/pitch';
 import { toast } from '../lib/toast';
-import { X, Trophy, Activity, Target, Music, Zap, TrendingUp, TrendingDown, AlertCircle, CheckCircle, Info, Repeat, ListChecks, Play } from 'lucide-react';
+import { X, Trophy, Activity, Target, Zap, TrendingUp, TrendingDown, AlertCircle, CheckCircle, Info, Repeat, ListChecks, Play, ChevronDown } from 'lucide-react';
 import { cn } from '../lib/utils';
 
 interface Props {
@@ -26,15 +27,43 @@ const getGrade = (score: number): { letter: string; color: string; bg: string; b
     return { letter: 'F', color: 'text-red-300', bg: 'bg-red-500/20', border: 'border-red-400/50', desc: '要基礎練習' };
 };
 
-const radarLabel = (key: string) => ({ pitch: '音程', stability: '安定性', coverage: '吹けた長さ' })[key] ?? key;
+const KIND = {
+    high: { label: '高い', tip: '少し低めを狙いましょう', color: 'text-red-300' },
+    low: { label: '低い', tip: '少し高めを狙いましょう', color: 'text-blue-300' },
+    unsteady: { label: '揺れている', tip: 'まっすぐ一定の息で吹きましょう', color: 'text-yellow-300' },
+    missing: { label: '吹けていない', tip: '音の終わりまで息を保ちましょう', color: 'text-white/70' },
+} as const;
+
+const barColor = (v: number) => v >= 85 ? 'bg-emerald-400' : v >= 65 ? 'bg-blue-400' : v >= 45 ? 'bg-yellow-400' : 'bg-red-400';
 
 export const ScoreResultModal: React.FC<Props> = ({ result, onClose }) => {
     const grade = getGrade(result.totalScore);
     const [showOvercomingList, setShowOvercomingList] = useState(false);
+    const [showDetails, setShowDetails] = useState(false);
+    const { bestGhostScore, a4Reference, noteNotation } = audioEngine.state;
+    const spots = result.totalScore > 0 ? result.fixSpots ?? [] : [];
+
+    const practiceSpot = (s: { practiceStart: number; practiceEnd: number }) => {
+        onClose();
+        audioEngine.practiceSection(s.practiceStart, s.practiceEnd);
+    };
+    const practiceAll = () => {
+        onClose();
+        // 範囲が半分以上重なる音は、ひと続きにして 1 回で練習する
+        const ranges: { start: number; end: number }[] = [];
+        for (const s of [...spots].sort((a, b) => a.practiceStart - b.practiceStart)) {
+            const last = ranges[ranges.length - 1];
+            const len = s.practiceEnd - s.practiceStart;
+            if (last && last.end - s.practiceStart > Math.min(len, last.end - last.start) / 2) last.end = Math.max(last.end, s.practiceEnd);
+            else ranges.push({ start: s.practiceStart, end: s.practiceEnd });
+        }
+        audioEngine.startDifficultPlaylist(ranges, 2);
+    };
 
     const difficultSections = result.difficultSections ?? [];
 
     const startLoopPractice = (section: { extendedStart: number; extendedEnd: number; start: number; end: number }) => {
+        onClose();
         audioEngine.updateState({
             loopEnabled: true,
             loopStart: section.extendedStart,
@@ -48,95 +77,65 @@ export const ScoreResultModal: React.FC<Props> = ({ result, onClose }) => {
             'info',
             { duration: 2500 }
         );
-        onClose();
     };
 
-    const radarData = [
+    const axes = [
         { label: '音程', val: result.radar.pitch },
         { label: '安定性', val: result.radar.stability },
         { label: '吹けた長さ', val: result.radar.coverage },
     ];
 
-    const radius = 80;
-    const center = 100;
-    const points = radarData.map((d, i) => {
-        const angle = (Math.PI * 2 * i) / radarData.length - Math.PI / 2;
-        const r = (d.val / 100) * radius;
-        return `${center + r * Math.cos(angle)},${center + r * Math.sin(angle)}`;
-    }).join(' ');
-
-    const fullPoints = radarData.map((_, i) => {
-        const angle = (Math.PI * 2 * i) / radarData.length - Math.PI / 2;
-        return `${center + radius * Math.cos(angle)},${center + radius * Math.sin(angle)}`;
-    }).join(' ');
-
-    // 最も低いスコアと最も高いスコアの項目
-    const radarEntries = Object.entries(result.radar) as [string, number][];
-    const bestArea = radarEntries.reduce((a, b) => b[1] > a[1] ? b : a);
-    const worstArea = radarEntries.reduce((a, b) => b[1] < a[1] ? b : a);
-
     return (
         <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/80 backdrop-blur-sm animate-in fade-in duration-300 p-4">
-            <div className="w-full max-w-4xl bg-[#1a1a1e] rounded-3xl border border-white/10 shadow-2xl overflow-hidden animate-in zoom-in-95 duration-300 flex flex-col max-h-[90dvh]">
+            <div className="w-full max-w-2xl bg-[#1a1a1e] rounded-3xl border border-white/10 shadow-2xl overflow-hidden animate-in zoom-in-95 duration-300 flex flex-col max-h-[90dvh]">
 
                 {/* Header */}
-                <div className="bg-gradient-to-r from-indigo-900/50 to-purple-900/50 p-4 md:p-6 flex items-center justify-between border-b border-white/10 shrink-0 gap-3">
+                <div className="bg-gradient-to-r from-indigo-900/50 to-purple-900/50 px-4 py-3 md:px-6 md:py-4 flex items-center justify-between border-b border-white/10 shrink-0 gap-3">
                     <h2 className="text-xl md:text-2xl font-bold flex items-center gap-2 text-white">
                         <Trophy className="text-yellow-400 fill-yellow-400" />
-                        演奏診断結果
+                        演奏の結果
                     </h2>
                     <div className="flex items-center gap-2">
-                        {difficultSections.length > 0 && (
-                            <button
-                                onClick={() => setShowOvercomingList(true)}
-                                className="px-3 md:px-4 py-2 rounded-xl bg-orange-500/20 hover:bg-orange-500/30 text-orange-200 font-bold text-sm transition-colors border border-orange-500/30 flex items-center gap-1.5"
-                                title="苦手区間をリスト形式で表示"
-                            >
-                                <ListChecks size={16} />
-                                <span className="hidden sm:inline">克服リスト</span>
-                                <span className="bg-orange-500/40 text-orange-100 text-[10px] font-bold px-1.5 py-0.5 rounded-full">
-                                    {difficultSections.length}
-                                </span>
-                            </button>
-                        )}
                         <button onClick={onClose} className="p-2 bg-white/5 hover:bg-white/10 rounded-full transition-colors text-white/80 hover:text-white">
                             <X size={20} />
                         </button>
                     </div>
                 </div>
 
-                <div className="p-5 md:p-8 grid grid-cols-1 md:grid-cols-2 gap-6 md:gap-8 overflow-y-auto overscroll-contain custom-scrollbar">
+                <div className="p-4 md:p-6 overflow-y-auto overscroll-contain custom-scrollbar space-y-4">
 
-                    {/* ── 左カラム ── */}
-                    <div className="space-y-5">
+                    {/* 点数 */}
+                    <div className="flex items-center gap-4">
+                        <div className={cn("w-16 h-16 rounded-2xl border-2 flex flex-col items-center justify-center shrink-0", grade.bg, grade.border)}>
+                            <span className={cn("text-3xl font-black leading-none", grade.color)}>{grade.letter}</span>
+                            <span className={cn("text-[10px] font-bold mt-0.5", grade.color)}>{grade.desc}</span>
+                        </div>
+                        <div className="min-w-0">
+                            <div className="text-5xl font-black text-white leading-none">
+                                {result.totalScore}<span className="text-lg text-white/40 font-normal ml-1">点</span>
+                            </div>
+                            <div className="text-xs text-white/50 mt-1.5">
+                                {result.looped ? 'ループ最後の 1 周の点数'
+                                    : bestGhostScore === undefined ? '音程・安定性 × 吹けた長さ'
+                                    : bestGhostScore <= result.totalScore ? <span className="text-yellow-300 font-bold">自己ベスト</span>
+                                    : `自己ベスト ${Math.round(bestGhostScore)} 点`}
+                            </div>
+                        </div>
+                    </div>
 
-                        {/* スコア + グレード */}
-                        <div className="flex items-center gap-5">
-                            <div>
-                                <div className="text-xs font-bold tracking-widest text-white/40 uppercase mb-1">Total Score</div>
-                                {result.looped && <div className="text-[10px] text-white/50 mb-1">ループ最後の 1 周の点数</div>}
-                                <div className="text-7xl font-black text-transparent bg-clip-text bg-gradient-to-br from-white to-white/40 leading-none">
-                                    {result.totalScore}
-                                    <span className="text-xl text-white/30 font-normal ml-1">pts</span>
+                    <div className="grid grid-cols-3 gap-2">
+                        {axes.map(d => (
+                            <div key={d.label} className="bg-white/5 px-3 py-2 rounded-xl border border-white/5">
+                                <div className="text-[11px] text-white/50 whitespace-nowrap">{d.label}</div>
+                                <div className="text-lg font-bold text-white/90 leading-tight">{d.val}</div>
+                                <div className="h-1 mt-1 bg-white/10 rounded-full overflow-hidden">
+                                    <div className={cn("h-full rounded-full", barColor(d.val))} style={{ width: `${d.val}%` }} />
                                 </div>
                             </div>
-                            <div className={cn(
-                                "w-20 h-20 rounded-2xl border-2 flex flex-col items-center justify-center shrink-0",
-                                grade.bg, grade.border
-                            )}>
-                                <span className={cn("text-4xl font-black leading-none", grade.color)}>{grade.letter}</span>
-                                <span className={cn("text-[10px] font-bold mt-0.5", grade.color)}>{grade.desc}</span>
-                            </div>
-                        </div>
+                        ))}
+                    </div>
 
-                        {/* アドバイスコメント */}
-                        <div className="p-4 bg-white/5 rounded-2xl border border-white/8">
-                            <h3 className="text-xs font-bold text-blue-300 uppercase tracking-widest mb-2 flex items-center gap-1.5">
-                                <Music size={12} />
-                                今回の総評
-                            </h3>
-                            <p className="text-white/85 leading-relaxed text-sm">{result.comment}</p>
-                        </div>
+                    <p className="text-white/80 leading-relaxed text-sm">{result.comment}</p>
 
                         {result.bleed && (
                             <div className="flex items-start gap-2.5 p-3 rounded-xl border text-xs leading-relaxed bg-blue-500/10 border-blue-500/25 text-blue-200">
@@ -145,24 +144,65 @@ export const ScoreResultModal: React.FC<Props> = ({ result, onClose }) => {
                             </div>
                         )}
 
-                        {/* ベスト・改善点サマリー */}
-                        <div className="grid grid-cols-2 gap-3">
-                            <div className="p-3 bg-emerald-500/10 rounded-xl border border-emerald-500/25">
-                                <div className="text-[10px] font-bold text-emerald-400 uppercase tracking-widest mb-1 flex items-center gap-1">
-                                    <CheckCircle size={10} /> 最も良かった点
-                                </div>
-                                <div className="text-sm font-bold text-white/90">{radarLabel(bestArea[0])}</div>
-                                <div className="text-lg font-black text-emerald-400 leading-none">{bestArea[1]}<span className="text-xs font-normal text-emerald-400/60">点</span></div>
+                    {/* 直す音 */}
+                    {result.totalScore > 0 && (
+                        <section>
+                            <h3 className="text-sm font-bold text-white mb-2 flex items-center gap-1.5">
+                                <Target size={15} className="text-orange-300" />
+                                {spots.length > 0 ? `まず直したい音${spots.length > 1 ? ` ${spots.length} つ` : ''}` : '直したい音'}
+                            </h3>
+                            {spots.length === 0 && (
+                                <p className="text-sm text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 rounded-xl p-3">
+                                    大きく外した音はありませんでした。
+                                </p>
+                            )}
+                            <div className="space-y-2">
+                                {spots.map((s, i) => {
+                                    const k = KIND[s.kind];
+                                    return (
+                                        <div key={i} className="flex items-center gap-3 p-3 bg-white/5 rounded-xl border border-white/10">
+                                            <span className="w-14 text-center text-lg font-black text-white shrink-0 whitespace-nowrap">
+                                                {noteName(s.guidePitch, a4Reference, noteNotation)}
+                                            </span>
+                                            <div className="flex-1 min-w-0">
+                                                <div className={cn("text-sm font-bold", k.color)}>
+                                                    {k.label}
+                                                    {(s.kind === 'high' || s.kind === 'low') && ` ${Math.abs(Math.round(s.cents))}¢`}
+                                                    <span className="text-[11px] text-white/45 font-normal ml-1.5">
+                                                        {s.count > 1 ? `${s.count} か所` : formatTime(s.start)}
+                                                    </span>
+                                                </div>
+                                                <div className="text-[11px] text-white/55 mt-0.5">{k.tip}</div>
+                                            </div>
+                                            <button
+                                                onClick={() => practiceSpot(s)}
+                                                className="flex items-center gap-1 px-3 py-2.5 rounded-lg bg-orange-500/20 hover:bg-orange-500/30 border border-orange-500/40 text-orange-200 text-xs font-bold shrink-0 active:scale-95 transition-all"
+                                            >
+                                                <Play size={13} />
+                                                <span className="whitespace-nowrap">そこだけ<br className="sm:hidden" />練習</span>
+                                            </button>
+                                        </div>
+                                    );
+                                })}
                             </div>
-                            <div className="p-3 bg-orange-500/10 rounded-xl border border-orange-500/25">
-                                <div className="text-[10px] font-bold text-orange-400 uppercase tracking-widest mb-1 flex items-center gap-1">
-                                    <AlertCircle size={10} /> 重点強化ポイント
-                                </div>
-                                <div className="text-sm font-bold text-white/90">{worstArea[1] >= 95 ? '特になし' : radarLabel(worstArea[0])}</div>
-                                <div className="text-lg font-black text-orange-400 leading-none">{worstArea[1]}<span className="text-xs font-normal text-orange-400/60">点</span></div>
-                            </div>
-                        </div>
+                        </section>
+                    )}
 
+                    {/* くわしい結果 */}
+                    {result.totalScore > 0 && (
+                        <button
+                            onClick={() => setShowDetails(v => !v)}
+                            aria-expanded={showDetails}
+                            className="w-full flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-sm text-white/60 hover:text-white bg-white/5 border border-white/10 transition-colors"
+                        >
+                            {showDetails ? 'くわしい結果を閉じる' : 'くわしい結果を見る'}
+                            <ChevronDown size={16} className={cn("transition-transform", showDetails && "rotate-180")} />
+                        </button>
+                    )}
+
+                    {showDetails && result.totalScore > 0 && (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                    <div className="space-y-5">
                         {/* ピッチ傾向バー */}
                         <div className="space-y-1.5">
                             <div className="flex justify-between text-[10px] text-white/40 uppercase font-bold">
@@ -186,6 +226,15 @@ export const ScoreResultModal: React.FC<Props> = ({ result, onClose }) => {
                                     : `ピッチ傾向：${Math.abs(result.tendency).toFixed(1)} cent ${result.tendency > 0 ? '高め (Sharp)' : '低め (Flat)'}`
                                 }
                             </div>
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-2 text-center">
+                            {[['ビブラート', `${result.vibratoCount}回`], ['しゃくり', `${result.scoopCount}回`], ['表現の加点', `+${result.bonus}`]].map(([label, val]) => (
+                                <div key={label} className="bg-white/5 px-2 py-2 rounded-xl border border-white/5">
+                                    <div className="text-[11px] text-white/50 whitespace-nowrap">{label}</div>
+                                    <div className="text-sm font-bold text-pink-300">{val}</div>
+                                </div>
+                            ))}
                         </div>
 
                         {/* Expert Advice */}
@@ -219,79 +268,7 @@ export const ScoreResultModal: React.FC<Props> = ({ result, onClose }) => {
                             </div>
                         )}
                     </div>
-
-                    {/* ── 右カラム ── */}
                     <div className="space-y-5">
-
-                        {/* レーダーチャート */}
-                        <div>
-                            <div className="text-xs font-bold text-white/40 uppercase tracking-widest mb-2 flex items-center gap-1.5">
-                                <Activity size={12} />
-                                パフォーマンスレーダー
-                            </div>
-                            <div className="aspect-square w-full max-w-[260px] mx-auto">
-                                <svg viewBox="-30 -30 260 260" className="w-full h-full drop-shadow-2xl">
-                                    <polygon points={fullPoints} fill="#ffffff05" stroke="#ffffff20" strokeWidth="1" />
-                                    {[0.8, 0.6, 0.4, 0.2].map(scale => (
-                                        <polygon
-                                            key={scale}
-                                            points={radarData.map((_, i) => {
-                                                const angle = (Math.PI * 2 * i) / radarData.length - Math.PI / 2;
-                                                const r = scale * radius;
-                                                return `${center + r * Math.cos(angle)},${center + r * Math.sin(angle)}`;
-                                            }).join(' ')}
-                                            fill="none" stroke="#ffffff10" strokeWidth="1"
-                                        />
-                                    ))}
-                                    <polygon points={points} fill="rgba(99,102,241,0.35)" stroke="#818cf8" strokeWidth="2" />
-                                    {radarData.map((d, i) => {
-                                        const angle = (Math.PI * 2 * i) / radarData.length - Math.PI / 2;
-                                        const r = radius + 22;
-                                        return (
-                                            <text key={i} x={center + r * Math.cos(angle)} y={center + r * Math.sin(angle)}
-                                                fill="rgba(255,255,255,0.7)" fontSize="10" textAnchor="middle" dominantBaseline="middle">
-                                                {d.label}
-                                            </text>
-                                        );
-                                    })}
-                                </svg>
-                            </div>
-                        </div>
-
-                        {/* スコア詳細グリッド */}
-                        <div className="grid grid-cols-2 gap-2">
-                            {radarData.map(d => (
-                                <div key={d.label} className="bg-white/5 px-3 py-2 rounded-xl border border-white/5 flex items-center justify-between">
-                                    <span className="text-xs text-white/50 whitespace-nowrap">{d.label}</span>
-                                    <div className="flex items-center gap-1.5">
-                                        <div className="w-7 sm:w-16 h-1.5 bg-white/10 rounded-full overflow-hidden">
-                                            <div
-                                                className={cn("h-full rounded-full transition-all",
-                                                    d.val >= 85 ? "bg-emerald-400" : d.val >= 65 ? "bg-blue-400" : d.val >= 45 ? "bg-yellow-400" : "bg-red-400"
-                                                )}
-                                                style={{ width: `${d.val}%` }}
-                                            />
-                                        </div>
-                                        <span className={cn("text-sm font-bold w-8 text-right",
-                                            d.val >= 85 ? "text-emerald-400" : d.val >= 65 ? "text-blue-300" : d.val >= 45 ? "text-yellow-300" : "text-red-300"
-                                        )}>{d.val}</span>
-                                    </div>
-                                </div>
-                            ))}
-                            <div className="bg-white/5 px-3 py-2 rounded-xl border border-white/5 flex items-center justify-between">
-                                <span className="text-xs text-white/50">ビブラート</span>
-                                <span className="text-sm font-bold text-pink-300">{result.vibratoCount}回</span>
-                            </div>
-                            <div className="bg-white/5 px-3 py-2 rounded-xl border border-white/5 flex items-center justify-between">
-                                <span className="text-xs text-white/50">しゃくり</span>
-                                <span className="text-sm font-bold text-pink-300">{result.scoopCount}回</span>
-                            </div>
-                            <div className="bg-white/5 px-3 py-2 rounded-xl border border-white/5 flex items-center justify-between">
-                                <span className="text-xs text-white/50">表現の加点</span>
-                                <span className="text-sm font-bold text-emerald-300">+{result.bonus}</span>
-                            </div>
-                        </div>
-
                         {/* 苦手な音 */}
                         {result.weakNotes && result.weakNotes.length > 0 && (
                             <div className="bg-white/5 p-4 rounded-xl border border-white/5">
@@ -301,10 +278,7 @@ export const ScoreResultModal: React.FC<Props> = ({ result, onClose }) => {
                                 </h3>
                                 <div className="space-y-2">
                                     {result.weakNotes.map((stat, i) => {
-                                        const alpha = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
-                                        const kata = ['ド', 'ド#', 'レ', 'レ#', 'ミ', 'ファ', 'ファ#', 'ソ', 'ソ#', 'ラ', 'ラ#', 'シ'];
-                                        const notation = audioEngine.state.noteNotation || 'alphabet';
-                                        const name = notation === 'katakana' ? kata[stat.noteIndex] : alpha[stat.noteIndex];
+                                        const name = pitchClassNames(noteNotation)[stat.noteIndex];
                                         const isSharp = stat.diff > 0;
                                         const TrendIcon = isSharp ? TrendingUp : TrendingDown;
 
@@ -318,11 +292,6 @@ export const ScoreResultModal: React.FC<Props> = ({ result, onClose }) => {
                                                             {isSharp ? '高め' : '低め'}
                                                         </span>
                                                         <span className="text-white/40 text-xs">（平均 {isSharp ? '+' : ''}{stat.diff.toFixed(0)} ¢）</span>
-                                                    </div>
-                                                    <div className="text-[10px] text-white/30 mt-0.5">
-                                                        {isSharp
-                                                            ? '息の圧力を少し緩めて吹きましょう'
-                                                            : '息のスピードを少し上げてみましょう'}
                                                     </div>
                                                 </div>
                                             </div>
@@ -428,13 +397,23 @@ export const ScoreResultModal: React.FC<Props> = ({ result, onClose }) => {
                             </div>
                         )}
                     </div>
+                    </div>
+                    )}
                 </div>
 
                 {/* Footer */}
-                <div className="p-4 border-t border-white/10 bg-black/20 flex justify-center shrink-0">
+                <div className="p-4 border-t border-white/10 bg-black/20 flex justify-center shrink-0 gap-2">
+                    {spots.length > 1 && (
+                        <button
+                            onClick={practiceAll}
+                            className="flex-1 md:flex-none px-4 py-3 whitespace-nowrap rounded-xl bg-orange-500/30 hover:bg-orange-500/40 text-orange-100 font-bold text-sm transition-all border border-orange-500/40 active:scale-95"
+                        >
+                            順番に練習
+                        </button>
+                    )}
                     <button
                         onClick={onClose}
-                        className="w-full md:w-auto px-8 py-3 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold transition-all border border-white/5 shadow-lg active:scale-95"
+                        className="flex-1 md:flex-none px-8 py-3 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold transition-all border border-white/5 shadow-lg active:scale-95"
                     >
                         閉じる
                     </button>
