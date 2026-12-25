@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { findOnset, settleLatency, migrateLatency } from '../latency';
+import { findOnset, settleLatency, migrateLatency, shouldInviteLatency, markLatencyLater, markLatencyMeasured } from '../latency';
 
 describe('マイク遅延', () => {
     it('鳴り始めの位置を見つける', () => {
@@ -16,5 +16,25 @@ describe('マイク遅延', () => {
         expect(migrateLatency(0.2, false)).toBeCloseTo(0.25);
         expect(migrateLatency(0.2374, true)).toBeCloseTo(0.1094); // スマホの自動測定
         expect(migrateLatency(0.0853, false)).toBeCloseTo(0.0853); // PC の自動測定
+    });
+});
+
+describe('測定の案内', () => {
+    const store = () => {
+        const m = new Map<string, string>();
+        return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v) };
+    };
+    it('「あとで」を 2 回選んだら、もう出さない', () => {
+        const s = store();
+        expect(shouldInviteLatency(s)).toBe(true);
+        markLatencyLater(s);
+        expect(shouldInviteLatency(s)).toBe(true);
+        markLatencyLater(s);
+        expect(shouldInviteLatency(s)).toBe(false);
+    });
+    it('測定済みなら出さない', () => {
+        const s = store();
+        markLatencyMeasured(s);
+        expect(shouldInviteLatency(s)).toBe(false);
     });
 });

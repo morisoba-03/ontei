@@ -12,10 +12,9 @@ const midiName = (m: number) => `${NOTE_NAMES[((Math.round(m) % 12) + 12) % 12]}
 // 口笛の音域の選択肢: C4〜C8
 const WHISTLE_NOTE_OPTIONS = Array.from({ length: 49 }, (_, i) => 60 + i);
 
-export function SettingsPanel({ onClose }: { onClose: () => void }) {
+export function SettingsPanel({ onClose, onMeasureLatency }: { onClose: () => void; onMeasureLatency: () => void }) {
     const [state, setState] = useState(audioEngine.state);
     const [showHelp, setShowHelp] = useState(false);
-    const [isCalibrating, setIsCalibrating] = useState(false);
     const [micLevel, setMicLevel] = useState(0);
     const rafRef = useRef<number | null>(null);
 
@@ -70,22 +69,6 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
         audioEngine.updateState({ whistleLowMidi: lo, whistleComfortMidi: mid, whistleHighMidi: hi });
     };
     const guideRange = audioEngine.getGuideRange();
-
-    const handleCalibrate = async () => {
-        setIsCalibrating(true);
-        try {
-            const latency = await audioEngine.measureLatency();
-            if (latency !== null) {
-                update('inputLatency', latency);
-            } else {
-                alert("測定に失敗しました。マイク入力を確認してください。");
-            }
-        } catch (e) {
-            console.error(e);
-        } finally {
-            setIsCalibrating(false);
-        }
-    };
 
     return (
         <>
@@ -449,10 +432,10 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
                                     <span className="font-mono text-pink-400 bg-pink-400/10 px-2 py-0.5 rounded">{(state.inputLatency * 1000).toFixed(0)} ms</span>
                                 </div>
                                 <input type="range" min="0" max="500" step="10" value={state.inputLatency * 1000} onChange={(e) => update('inputLatency', parseFloat(e.target.value) / 1000)} className="w-full h-2 bg-white/20 rounded-full appearance-none cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:bg-pink-500 [&::-webkit-slider-thumb]:rounded-full hover:[&::-webkit-slider-thumb]:scale-110 transition-all" />
-                                <button onClick={handleCalibrate} disabled={isCalibrating} className={`w-full py-1.5 mt-2 rounded-md text-xs font-bold transition-all flex items-center justify-center gap-2 ${isCalibrating ? 'bg-pink-500/20 text-pink-300' : 'bg-pink-500/20 hover:bg-pink-500/30 text-pink-400 hover:text-pink-300'}`}>
-                                    {isCalibrating ? (<><span className="w-2 h-2 bg-pink-500 rounded-full animate-ping" />測定中... (音が出ます)</>) : "自動測定 (キャリブレーション)"}
+                                <button onClick={onMeasureLatency} className="w-full py-1.5 mt-2 rounded-md text-xs font-bold transition-all bg-pink-500/20 hover:bg-pink-500/30 text-pink-400 hover:text-pink-300">
+                                    自動測定
                                 </button>
-                                <p className="text-[10px] text-white/30">端末ごとに違うので、一度測定してください。イヤホンを外し、音量を上げて、静かな場所で</p>
+                                <p className="text-[10px] text-white/30">端末ごとに違うので、一度測定してください。マイクやスピーカーを替えたときも測り直してください</p>
                             </div>
                         </div>
                     </div>

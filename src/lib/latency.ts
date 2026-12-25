@@ -6,6 +6,22 @@ export function findOnset(data: ArrayLike<number>, threshold: number): number {
     return -1;
 }
 
+/** 測定に失敗した理由: マイクが使えない / 音が届かない / 回ごとにばらつく */
+export type LatencyFailure = 'no-mic' | 'not-heard' | 'unstable';
+
+const MEASURED_KEY = 'ontei_latency_measured';
+const LATER_KEY = 'ontei_latency_later';
+const MAX_INVITES = 2;
+
+/** 測定の案内を自動で出すか。測定済みなら出さず、「あとで」を 2 回選んだ人にも出さない */
+export function shouldInviteLatency(store: Pick<Storage, 'getItem'>): boolean {
+    return !store.getItem(MEASURED_KEY) && Number(store.getItem(LATER_KEY) ?? 0) < MAX_INVITES;
+}
+export function markLatencyMeasured(store: Pick<Storage, 'setItem'>) { store.setItem(MEASURED_KEY, '1'); }
+export function markLatencyLater(store: Pick<Storage, 'getItem' | 'setItem'>) {
+    store.setItem(LATER_KEY, String(Number(store.getItem(LATER_KEY) ?? 0) + 1));
+}
+
 /** 複数回の測定をまとめる。中央値から 30ms 以上離れた回は外し、3 回以上そろわなければ失敗（null） */
 export function settleLatency(results: number[]): number | null {
     if (results.length < 3) return null;

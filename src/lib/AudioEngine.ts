@@ -1,5 +1,6 @@
 import { BleedDetector, BLEED_LAGS, type BleedProbe } from './bleed';
-import { migrateLatency, findOnset, settleLatency } from './latency';
+import { migrateLatency, findOnset, settleLatency, markLatencyMeasured } from './latency';
+import type { LatencyFailure } from './latency';
 import { SCORE_VERSION } from './ScoreAnalyzer';
 import type { AnalysisStamp } from './audio/AnalysisProcessor';
 import type { AudioEngineState, Note, Track, GhostNote, PracticeConfig } from './types';
@@ -450,9 +451,12 @@ export class AudioEngine {
             this.analysisProcessor.onResult = (res) => this.handleAnalysisResult(res);
 
             this.startAnalysis();
+            this.notify(); // マイクボタンの表示を合わせる
             return true;
         } catch (e) {
             console.error('initMic failed', e);
+            this.micStream = null; // 前のマイクは止めてあるので、オフとして扱う
+            this.notify();
             this.setAudioSessionType('playback');
             return false;
         }
@@ -2784,17 +2788,27 @@ export class AudioEngine {
         this.draw();
         this.notify();
     }
-    async measureLatency(): Promise<number | null> {
-        if (!this.audioCtx) return null;
+    /** 測って設定に反映する。失敗したときは設定を変えず、理由を返す */
+    async calibrateLatency(onBeep?: (n: number) => void): Promise<number | LatencyFailure> {
+        const measured = await this.measureLatency(onBeep);
+        if (typeof measured === 'number') {
+            this.updateState({ inputLatency: measured });
+            try { markLatencyMeasured(localStorage); } catch { /* ignore */ }
+        }
+        return measured;
+    }
+
+    private async measureLatency(onBeep?: (n: number) => void): Promise<number | LatencyFailure> {
 
         // お手本や伴奏が鳴っていると測れないので止める
         if (this.state.isPlaying) this.stopPlayback();
 
-        // Ensure mic is active (force re-init to be sure)
-        const micOk = await this.initMic();
-        if (!micOk || !this.micAnalyser) {
+        // マイクを開き直す。選んであるマイクがあれば、同じものを使う
+        const current = this.micStream?.getAudioTracks()[0]?.getSettings().deviceId;
+        const micOk = await this.initMic(current || undefined);
+        if (!micOk || !this.micAnalyser || !this.audioCtx) {
             console.error("Mic init failed for calibration");
-            return null;
+            return 'no-mic';
         }
         const analyser = this.micAnalyser;
         const ctx = this.audioCtx;
@@ -2814,6 +2828,7 @@ export class AudioEngine {
             for (const x of data) noise = Math.max(noise, Math.abs(x));
             const threshold = Math.max(0.02, noise * 3);
 
+            onBeep?.(i + 1);
             const osc = ctx.createOscillator();
             const gain = ctx.createGain();
             osc.connect(gain);
@@ -2825,7 +2840,9 @@ export class AudioEngine {
             osc.start(startTime);
             osc.stop(startTime + 0.05);
 
-            while (ctx.currentTime < startTime + 0.8) {
+            // 着信などで音の時計が止まっても、待ち続けないようにする
+            const giveUp = performance.now() + 2000;
+            while (ctx.currentTime < startTime + 0.8 && performance.now() < giveUp) {
                 analyser.getFloatTimeDomainData(data);
                 const now = ctx.currentTime;
                 const onset = findOnset(data, threshold);
@@ -2841,7 +2858,7 @@ export class AudioEngine {
 
         const measured = settleLatency(results);
         console.log('[Calibration]', results.map(x => x.toFixed(3)), '→', measured);
-        return measured;
+        return measured ?? (results.length < 3 ? 'not-heard' : 'unstable');
     }
 }
 

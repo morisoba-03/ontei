@@ -295,7 +295,7 @@ export function HelpModal({ onClose }: HelpModalProps) {
                                     <p><span className="text-white font-medium">メトロノーム</span> — 音量と音色（<span className="text-white">ビープ / クリック / ウッド</span>）を選べます。鳴らすタイミング（常時・録音時のみ等）も切り替えられます。</p>
                                     <p><span className="text-white font-medium">オクターブ自動調整・口笛の音域</span> — 曲を読み込むと、お手本が「口笛の音域」（初期設定 C5〜G7、出しやすい音 C6）に収まるようオクターブを自動で合わせます。音域は自分に合わせて変えられ、「今の曲を音域に合わせる」で合わせ直せます。</p>
                                     <p><span className="text-white font-medium">マイク感度 (Gate)</span> — 小さな音を拾う／雑音を抑えるしきい値を調整します。</p>
-                                    <p><span className="text-white font-medium">マイク遅延補正</span> — マイクや環境による遅れを補正し、判定タイミングを合わせます。端末ごとに違うので、最初に一度「自動測定」を押してください（イヤホンを外し、音量を上げて）。</p>
+                                    <p><span className="text-white font-medium">マイク遅延補正</span> — マイクや環境による遅れを補正し、判定タイミングを合わせます。端末ごとに違うので、初めて使うときに測定の案内が出ます。マイクやスピーカーを替えたときは、設定の「自動測定」で測り直してください（イヤホンを外し、音量を上げて）。</p>
                                 </div>
                             </section>
                         </div>
