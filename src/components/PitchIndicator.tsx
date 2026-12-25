@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { X } from 'lucide-react';
 import { audioEngine } from '../lib/AudioEngine';
 import { cn } from '../lib/utils';
-import { midiToFreq, freqToMidi } from '../lib/pitch';
+import { freqToMidi } from '../lib/pitch';
 
 const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 const NOTE_NAMES_KATA = ['ド', 'ド#', 'レ', 'レ#', 'ミ', 'ファ', 'ファ#', 'ソ', 'ソ#', 'ラ', 'ラ#', 'シ'];
@@ -24,24 +24,16 @@ export function PitchIndicator() {
         showTuner: boolean;
         showNote: boolean;
         a4: number;
-    }>({ currentPitch: 0, targetPitch: 0, cents: 0, isActive: false, showTuner: true, showNote: true, a4: 440 });
+        tol: number;
+    }>({ currentPitch: 0, targetPitch: 0, cents: 0, isActive: false, showTuner: true, showNote: true, a4: 440, tol: 40 });
 
     useEffect(() => {
         const update = () => {
             const state = audioEngine.state;
             const currentPitch = state.currentMicPitch || 0;
 
-            // Find current guide note
-            let targetPitch = 0;
-            const pos = state.playbackPosition + state.timelineOffsetSec;
-            const ghostNote = state.midiGhostNotes.find(
-                n => pos >= n.time && pos <= n.time + n.duration
-            );
-
-            if (ghostNote) {
-                const offset = (state.guideOctaveOffset * 12) + state.transposeOffset;
-                targetPitch = midiToFreq(ghostNote.midi + offset, state.a4Reference);
-            }
+            // 線の色と同じ基準: いま届いている音を吹いた時点のお手本と比べる
+            const targetPitch = state.isPlaying ? audioEngine.guideAt(audioEngine.soundTimeNow()).freq : 0;
 
             let cents = 0;
             if (currentPitch > 0 && targetPitch > 0) {
@@ -52,10 +44,11 @@ export function PitchIndicator() {
                 currentPitch,
                 targetPitch,
                 cents,
-                isActive: state.isPlaying && (currentPitch > 0 || !!ghostNote),
+                isActive: state.isPlaying && (currentPitch > 0 || targetPitch > 0),
                 showTuner: state.showTuner,
                 showNote: state.tunerShowNote ?? true,
                 a4: state.a4Reference ?? 440,
+                tol: state.toleranceCents || 40,
             });
         };
 
@@ -66,8 +59,9 @@ export function PitchIndicator() {
     if (!pitchData.showTuner || !pitchData.isActive || pitchData.targetPitch === 0) return null;
 
     const absCents = Math.abs(pitchData.cents);
-    const isGood = absCents <= 20;
-    const isOk = absCents <= 50;
+    // 緑 = 許容誤差の内側（画面の線の色と同じ）
+    const isGood = absCents <= pitchData.tol;
+    const isOk = absCents <= pitchData.tol * 2;
 
     const displayCents = Math.max(-100, Math.min(100, pitchData.cents));
     const barPosition = 50 + (displayCents / 100) * 50;
@@ -106,7 +100,7 @@ export function PitchIndicator() {
                 {/* Pitch meter bar */}
                 <div className="w-48 h-3 bg-white/10 rounded-full relative overflow-hidden mb-2">
                     <div className="absolute left-1/2 top-0 bottom-0 w-0.5 bg-white/30 -translate-x-1/2" />
-                    <div className="absolute left-[40%] right-[40%] top-0 bottom-0 bg-emerald-500/20" />
+                    <div className="absolute top-0 bottom-0 bg-emerald-500/20" style={{ left: `${50 - Math.min(50, pitchData.tol / 2)}%`, right: `${50 - Math.min(50, pitchData.tol / 2)}%` }} />
                     {pitchData.currentPitch > 0 && (
                         <div
                             className={cn(
@@ -144,7 +138,7 @@ export function PitchIndicator() {
                     ) : "text-white/30"
                 )}>
                     {pitchData.currentPitch > 0 ? (
-                        isGood ? "🎯 ぴったり！" :
+                        isGood ? (absCents <= pitchData.tol / 2 ? "🎯 ぴったり！" : "合っています") :
                             isOk ? (pitchData.cents > 0 ? "少し高い" : "少し低い") :
                                 (pitchData.cents > 0 ? "高すぎ！" : "低すぎ！")
                     ) : "待機中..."}

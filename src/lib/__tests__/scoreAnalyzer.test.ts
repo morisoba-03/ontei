@@ -127,4 +127,34 @@ describe('採点', () => {
         }
         expect(a.scorePhrase(phrase)?.evaluation).toBe('Perfect');
     });
+
+    /** 0〜4 秒を 1 周として c セントずらして吹く */
+    const lap = (a: ScoreAnalyzer, c: number, wall0: number, until = 4) => {
+        for (let k = 0; k / RATE < until; k++) a.feed(k / RATE, 880 * Math.pow(2, c / 1200), 880, wall0 + k / RATE);
+    };
+
+    it('ループでは、最後に吹き終えた 1 周だけを採点する', () => {
+        const a = new ScoreAnalyzer();
+        lap(a, 150, 0); a.closePass(0, 4);
+        lap(a, 0, 4); a.closePass(0, 4);
+        lap(a, 150, 8, 1); // 3 周目は途中で止めた
+        expect(a.settlePasses(1)).toBe(true);
+        expect(a.summarize([]).totalScore).toBe(100);
+    });
+
+    it('最後の周をほぼ吹き終えていれば、その周を採点する', () => {
+        const a = new ScoreAnalyzer();
+        lap(a, 150, 0); a.closePass(0, 4);
+        lap(a, 0, 4, 3.8);
+        a.settlePasses(3.8);
+        expect(a.summarize([]).totalScore).toBe(100);
+    });
+
+    it('戻って吹き直したら、前の記録は残らない', () => {
+        const a = new ScoreAnalyzer();
+        lap(a, 150, 0);
+        a.dropFrom(0);
+        lap(a, 0, 5);
+        expect(a.summarize([]).totalScore).toBe(100);
+    });
 });

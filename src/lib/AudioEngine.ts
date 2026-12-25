@@ -1,3 +1,4 @@
+import { migrateLatency, findOnset, settleLatency } from './latency';
 import { SCORE_VERSION } from './ScoreAnalyzer';
 import type { AnalysisStamp } from './audio/AnalysisProcessor';
 import type { AudioEngineState, Note, Track, GhostNote, PracticeConfig } from './types';
@@ -187,7 +188,7 @@ export class AudioEngine {
             isCalibrating: false,
             isPitchOnlyMode: false,
             playbackPosition: 0,
-            timelineOffsetSec: -0.05,
+            timelineOffsetSec: 0,
             verticalZoom: 3.0,
             verticalOffset: 60,
             tempoFactor: 1.0,
@@ -230,7 +231,7 @@ export class AudioEngine {
             isParticlesEnabled: true,
             noteNotation: 'katakana', // 新規ユーザーはドレミ表記（年配の方にもわかりやすい）
             metronomeMode: 'off',
-            inputLatency: 0.12, // 120ms default latency compensation
+            inputLatency: 0.17, // 未測定のときの目安。端末ごとに違うので、設定の「自動測定」で合わせる
             showPitchDeviation: true,
             showTuner: true,
             showTolerancePreview: false,
@@ -381,6 +382,7 @@ export class AudioEngine {
             };
 
             this.micStream = await navigator.mediaDevices.getUserMedia(constraints);
+            this.micSource?.disconnect();
             this.micSource = this.audioCtx.createMediaStreamSource(this.micStream);
             this.micAnalyser = this.audioCtx.createAnalyser();
 
@@ -443,6 +445,9 @@ export class AudioEngine {
 
     startAnalysis() {
         if (this.analysisTimer) clearInterval(this.analysisTimer);
+        this.analysisTimer = null;
+        // 再生中は描画ループが解析を呼ぶ。ここでも動かすと二重になる（再生中にマイクを切り替えたとき）
+        if (this.state.isPlaying) return;
         this.analysisTimer = window.setInterval(() => this.analyze(), 1000 / this.analysisRate);
     }
 
@@ -491,29 +496,9 @@ export class AudioEngine {
         if (!this.micAnalyser || !this.micData || !this.audioCtx) return;
         this.micAnalyser.getFloatTimeDomainData(this.micData);
 
-        // Determine Guide Frequency (God Mode Bias)
-        let guideFreq = 0;
-        let graded = true;
-        // The mic data captures audio from ~inputLatency seconds ago, and the pitch estimate
-        // represents the CENTER of the analysis window (fftSize/2 samples ago — ~85 ms on
-        // mobile's 8192 buffer vs ~11 ms on PC's 2048). Look up the guide at that moment.
-        // v3 はバッファ末尾の約 43ms だけを解析するので、窓の中心もそのぶん新しい。
-        const bufferCenterSec = this.analysisCenterSec();
-        const eff = this.state.playbackPosition + this.state.timelineOffsetSec;
-        const guideEff = eff - (this.state.inputLatency || 0) - bufferCenterSec;
-        if (this.hasContinuousGuide()) {
-            // MP3（折れ線）ガイド: 連続曲線を補間してターゲット周波数を求める。
-            // 無音区間では 0（ターゲットなし）。
-            guideFreq = this.continuousGuideFreqAt(guideEff);
-        } else if (Array.isArray(this.state.midiGhostNotes)) {
-            const note = this.state.midiGhostNotes.find(n => guideEff >= n.time && guideEff <= n.time + n.duration);
-            if (note) {
-                graded = !this.isListenOnly(note);
-                // MIDI to Freq (Apply Octave Offset)
-                const offset = (this.state.guideOctaveOffset * 12) + this.state.transposeOffset;
-                guideFreq = midiToFreq(note.midi + offset, this.state.a4Reference);
-            }
-        }
+        // マイクの音は「マイク遅延＋解析窓の半分」だけ前に吹いたもの。その時点のお手本と比べる
+        const time = this.soundTimeNow();
+        const { freq: guideFreq, graded } = this.guideAt(time);
 
         // Convert dBFS gate threshold to RMS amplitude
         const minRms = Math.pow(10, (this.state.gateThreshold || -50) / 20);
@@ -529,8 +514,22 @@ export class AudioEngine {
 
         // Offload analysis to Worker
         // 結果は少し遅れて届くので、「いつの音か」を一緒に渡しておく
-        const at = { time: guideEff, wall: this.audioCtx.currentTime, graded };
+        const at = { time, wall: this.audioCtx.currentTime, graded, pass: this._passId };
         this.analysisProcessor.processAsync(this.micData, guideFreq, minRms, externalRms, this.state.octaveFreeJudge ?? true, at);
+    }
+
+    /** いまマイクに届いている音が、曲のどの時刻に吹かれたものか（秒） */
+    soundTimeNow(): number {
+        return this.state.playbackPosition + this.viewOffsetSec();
+    }
+
+    /** 曲の時刻 t（秒）でのお手本の高さ（無ければ 0）と、採点の対象か */
+    guideAt(t: number): { freq: number; graded: boolean } {
+        // MP3（折れ線）ガイド: 連続曲線を補間する。無音区間では 0（ターゲットなし）
+        if (this.hasContinuousGuide()) return { freq: this.continuousGuideFreqAt(t), graded: true };
+        const note = this.state.midiGhostNotes.find(n => t >= n.time && t <= n.time + n.duration);
+        if (!note) return { freq: 0, graded: true };
+        return { freq: midiToFreq(note.midi + this.guideShift(), this.state.a4Reference), graded: !this.isListenOnly(note) };
     }
 
     /** 自動生成の練習か（曲の演奏ではない） */
@@ -588,17 +587,14 @@ export class AudioEngine {
         // Feed Score Analyzer
         // hold（つなぎ）フレームは実測でなく直前値の複製なので、音程は採点せず「吹いていない」と数える
         // 時刻はお手本を引いた時刻（遅延補正済み）。シーク直後などで、まだ再生していない範囲の音は数えない
-        if (this.state.isPlaying && at?.graded && at.time >= this._scoreFrom) {
+        const current = !!at && at.pass === this._passId && at.time >= this._scoreFrom;
+        if (this.state.isPlaying && current && at.graded) {
             this.scoreAnalyzer.feed(at.time, held ? 0 : freq, guideFreq, at.wall);
         }
 
         // Update History (Only when playing)
-        if (freq > 0 && this.state.isPlaying) {
-            const now = this.state.playbackPosition; // Simplification
-            const vOff = 0.05; // Fixed for now
-            // ピッチ推定は解析窓の中心時刻を代表する（analyze() の guideEff と同じ補正）
-            // v3 はバッファ末尾の短い窓だけを解析するため、中心は micData.length/2 より新しい（スマホで約 64ms 差）
-            const bufferCenterSec = this.analysisCenterSec();
+        if (freq > 0 && this.state.isPlaying && current) {
+            const now = this.state.playbackPosition;
 
             // Overwrite mode: If recording, remove existing pitch data at current time
             if (this.isRecording) {
@@ -609,9 +605,9 @@ export class AudioEngine {
             }
 
             const entry = {
-                time: now - vOff - (this.state.inputLatency || 0) - bufferCenterSec,
-                visOff: vOff,
-                freq: this.state.currentMicPitch || freq,
+                time: at.time,
+                visOff: 0.05, // 旧データとの互換用（0.05 = ずらさない）
+                freq, // 表示の平滑化をかける前の値。線の色・難所・ベストの線は必ず実測で見る
                 conf: conf,
                 guideFreq: guideFreq > 0 ? guideFreq : undefined,
                 held: held || undefined
@@ -848,6 +844,8 @@ export class AudioEngine {
     // 演奏を始めたときの曲。途中で別の曲を読み込んでも、記録が混ざらないようにする
     private _runSig = '';
     private _phraseRun = 0;
+    // シークやループの折り返しのたびに増える。折り返す前に解析へ出した音を、次の周に混ぜないため
+    private _passId = 0;
 
     /** 演奏開始時に、前回の採点・フレーズ評価を消し、解析を描画ループ側に一本化する */
     private beginRun() {
@@ -891,7 +889,10 @@ export class AudioEngine {
         } catch { /* ignore */ }
 
         if (this.scoreAnalyzer) {
+            // ループしたときは、周を混ぜずに最後の 1 周だけを採点する
+            const looped = this.scoreAnalyzer.settlePasses(this.state.playbackPosition);
             const result = this.scoreAnalyzer.summarize(this.state.phrases);
+            result.looped = looped;
             // 複数の苦手区間を検出して結果に添付
             if (result) {
                 result.difficultSections = this.detectDifficultSections();
@@ -1346,6 +1347,9 @@ export class AudioEngine {
         // Allow phrases to be re-evaluated when seeking back over them
         // ただし、移動先より前で終わっているフレーズは評価し直さない
         this._scoreFrom = newTime;
+        this._passId++;
+        // 線の記録と同じく、戻った先より後の採点記録は消して、吹き直した分だけを採点する
+        this.scoreAnalyzer.dropFrom(newTime);
         this.processedPhrases = new Set(this.state.phrases.filter(p => p.endTime <= newTime).map(p => p.id));
     }
 
@@ -1404,6 +1408,10 @@ export class AudioEngine {
                     }
                 });
 
+                if (typeof updates.inputLatency === 'number' && parsed.latencyRev !== 2) {
+                    updates.inputLatency = migrateLatency(updates.inputLatency, this._isMobile);
+                }
+
                 this.state = { ...this.state, ...updates };
                 console.log("[AudioEngine] Settings loaded", updates);
             }
@@ -1421,6 +1429,7 @@ export class AudioEngine {
                 return acc;
             }, {} as Record<string, unknown>);
 
+            toSave.latencyRev = 2;
             localStorage.setItem('ontei-settings', JSON.stringify(toSave));
         } catch (e) {
             console.error("Failed to save settings", e);
@@ -1509,6 +1518,7 @@ export class AudioEngine {
         if (this.state.loopEnabled && this.state.loopEnd > this.state.loopStart) {
             if (this.state.playbackPosition >= this.state.loopEnd) {
                 this.checkPhraseCompletion(true);
+                this.scoreAnalyzer.closePass(this.state.loopStart, this.state.loopEnd);
                 // 連続練習プレイリストが有効なら次区間へ進める（進めたら巻き戻し不要）
                 if (!this.advancePlaylistIfActive()) {
                     this.state.playbackPosition = this.state.loopStart;
@@ -1898,13 +1908,14 @@ export class AudioEngine {
     }
 
     /**
-     * 画面表示の遅れ（秒）。歌った線はマイク遅延補正＋解析窓のぶん過去の時刻に記録されるので、
+     * 音の遅れ（曲の時間で何秒か）。歌った線はマイク遅延補正＋解析窓のぶん過去の時刻に記録されるので、
      * 表示全体（ガイド・小節線・線）をこのぶん過去にずらし、再生位置の縦線＝「今歌っている音が
-     * ガイドのどこに当たるか」になるようにする。判定・採点の時刻には一切影響しない。
+     * ガイドのどこに当たるか」になるようにする。判定・採点も同じ値を使う。
      */
     viewLagSec(): number {
         if (!this.micData || !this.audioCtx) return 0;
-        return (this.state.inputLatency || 0) + this.analysisCenterSec();
+        // 遅延は実時間なので、再生速度を掛けて「曲の時間」に直す（半分の速さなら曲は半分しか進まない）
+        return ((this.state.inputLatency || 0) + this.analysisCenterSec()) * (this.state.tempoFactor || 1);
     }
 
     /** 表示用の timelineOffsetSec（描画・タップ位置の換算はすべてこれを使う） */
@@ -2696,89 +2707,61 @@ export class AudioEngine {
     async measureLatency(): Promise<number | null> {
         if (!this.audioCtx) return null;
 
+        // お手本や伴奏が鳴っていると測れないので止める
+        if (this.state.isPlaying) this.stopPlayback();
+
         // Ensure mic is active (force re-init to be sure)
         const micOk = await this.initMic();
         if (!micOk || !this.micAnalyser) {
             console.error("Mic init failed for calibration");
             return null;
         }
+        const analyser = this.micAnalyser;
+        const ctx = this.audioCtx;
+        const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
-        const BEEPS = 3;
+        // バッファは必ず全長で受け取る（短い配列だと古い側だけが入り、その分だけ長く測ってしまう）
+        const data = new Float32Array(analyser.fftSize);
+        const BEEPS = 5;
         const results: number[] = [];
-        const BUFFER_SIZE = 2048;
-        const data = new Float32Array(BUFFER_SIZE);
-        const THRESHOLD = 0.15; // Slightly higher threshold to avoid noise
-
-        console.log("[Calibration] Starting latency measurement...");
+        await sleep(300);
 
         for (let i = 0; i < BEEPS; i++) {
-            // Wait for silence/reset
-            await new Promise(r => setTimeout(r, 500));
+            // 部屋の雑音の大きさを測り、それより十分大きい音だけをビープとみなす
+            await sleep(350);
+            analyser.getFloatTimeDomainData(data);
+            let noise = 0;
+            for (const x of data) noise = Math.max(noise, Math.abs(x));
+            const threshold = Math.max(0.02, noise * 3);
 
-            // Create fresh nodes for beep
-            const osc = this.audioCtx.createOscillator();
-            const gain = this.audioCtx.createGain();
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
             osc.connect(gain);
             gain.connect(this.masterGain!);
-
             osc.type = 'square'; // Sharper attack
             osc.frequency.value = 1000;
             gain.gain.value = 0.5;
-
-            const startTime = this.audioCtx.currentTime + 0.1; // Schedule slightly in future
+            const startTime = ctx.currentTime + 0.1;
             osc.start(startTime);
-            osc.stop(startTime + 0.05); // 50ms beep
+            osc.stop(startTime + 0.05);
 
-            // Listen loop
-            const maxWait = 1.0;
-            const checkStart = performance.now();
-            let detectedAt = -1;
-
-            // Simple polling at ~60fps
-            while ((performance.now() - checkStart) / 1000 < maxWait) {
-                this.micAnalyser.getFloatTimeDomainData(data);
-
-                let maxAmp = 0;
-                for (let k = 0; k < data.length; k++) maxAmp = Math.max(maxAmp, Math.abs(data[k]));
-
-                if (maxAmp > THRESHOLD) {
-                    // Signal detected!
-                    // Rough timestamp: audioCtx.currentTime
-                    detectedAt = this.audioCtx.currentTime;
-                    // Refine: subtract buffer latency approximation? 
-                    // Buffer is ~46ms at 44.1kHz. So detectedAt is "when buffer was processed", 
-                    // while actual sound arrived earlier. 
-                    // Let's assume detectedAt is reasonably close to "now".
+            while (ctx.currentTime < startTime + 0.8) {
+                analyser.getFloatTimeDomainData(data);
+                const now = ctx.currentTime;
+                const onset = findOnset(data, threshold);
+                if (onset >= 0) {
+                    const latency = now - (data.length - onset) / ctx.sampleRate - startTime;
+                    if (latency > 0) results.push(latency);
                     break;
                 }
-                await new Promise(r => setTimeout(r, 10));
+                await sleep(10);
             }
-
-            if (detectedAt !== -1) {
-                // Latency = Measured Time - Scheduled Start Time
-                // Note: detectedAt is likely slightly AFTER the event due to JS event loop and buffer size.
-                const latency = detectedAt - startTime;
-
-                // Adjustment: Analyzer buffer window creates a delay. 
-                // We detected it *after* it filled the buffer. 
-                // So the actual sound happened roughly (latency - bufferDuration/2) ago?
-                // For safety, let's just take raw diff. It sets an UPPER bound, which is safer (better early than late).
-
-                if (latency > 0.005 && latency < 1.0) {
-                    console.log(`[Calibration] Beep ${i + 1}: ${latency.toFixed(3)}s`);
-                    results.push(latency);
-                }
-            }
+            osc.onended = () => gain.disconnect();
         }
 
-        if (results.length === 0) return null;
-
-        // Avg
-        const avg = results.reduce((a, b) => a + b, 0) / results.length;
-        console.log(`[Calibration] Measured Avg: ${avg.toFixed(3)}s`);
-
-        // Safety: ensure reasonable bounds (e.g. 50ms to 500ms)
-        return Math.max(0.05, Math.min(0.5, avg));
+        const measured = settleLatency(results);
+        console.log('[Calibration]', results.map(x => x.toFixed(3)), '→', measured);
+        return measured;
     }
 }
 
