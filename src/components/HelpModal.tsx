@@ -344,6 +344,7 @@ export function HelpModal({ onClose }: HelpModalProps) {
                                     <li><span className="font-bold text-white">音が聞こえない:</span> スマホのマナーモードを解除し、音量がゼロになっていないか確認してください。ガイド音／伴奏音がOFFになっていないかも確認しましょう。</li>
                                     <li><span className="font-bold text-white">音程が1オクターブずれて判定される:</span> 「オクターブ調整」または「オクターブ自動調整」で、ガイドを自分の音域に合わせてください。</li>
                                     <li><span className="font-bold text-white">判定が厳しすぎる／甘すぎる:</span> 設定の「厳しさプリセット」や「許容誤差」で調整できます。</li>
+                                    <li><span className="font-bold text-white">お手本の音をマイクが拾う:</span> スピーカーから漏れたお手本は自動で見分けて、点数から除きます。イヤホンを使うのがいちばん確実です。</li>
                                     <li><span className="font-bold text-white">タイミングがズレる:</span> 設定の「マイク遅延補正」で「自動測定」を押してください。</li>
                                     <li><span className="font-bold text-white">マイリストの曲が消えた:</span> マイリストはこの端末のブラウザの中に保存されます。ブラウザのデータを消すと消えるため、大切な曲は「入出力」から書き出しておいてください（サークルの課題曲は消えません）。</li>
                                     <li><span className="font-bold text-white">表示がおかしい:</span> ページを再読み込み（リロード）してみてください。</li>
