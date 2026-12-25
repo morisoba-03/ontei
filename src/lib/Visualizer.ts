@@ -1,4 +1,5 @@
 
+import { TIMING_OK_MS } from './timing';
 import type { AudioEngineState } from './types';
 
 // Helper functions
@@ -426,6 +427,10 @@ export class Visualizer {
                 ? new Map(state.noteHeatmap!.map(h => [Math.round(h.time * 1000), h]))
                 : null;
 
+            const timingByTime = heatActive && state.scoreResult?.timing
+                ? new Map(state.scoreResult.timing.notes.map(t => [Math.round(t.time * 1000), t]))
+                : null;
+
             for (let i = 0; i < midiGhostNotes.length; i++) {
                 const n = midiGhostNotes[i];
                 const heat = heatByTime ? heatByTime.get(Math.round(n.time * 1000)) : undefined;
@@ -451,6 +456,28 @@ export class Visualizer {
                 const y = h - (dispMidi - vmin + 1) * pxSemi;
 
                 ctx.beginPath(); ctx.moveTo(x1, y); ctx.lineTo(x2, y); ctx.stroke();
+
+                // 音の入りが早い・遅い音: 実際に入った位置に縦線を引き、お手本の頭までを結ぶ
+                const timing = timingByTime?.get(Math.round(n.time * 1000));
+                if (timing && Math.abs(timing.ms) > TIMING_OK_MS) {
+                    const late = timing.ms > 0;
+                    const xs = x1 + timing.ms / 1000 * (state.tempoFactor || 1) * pxPerSec;
+                    ctx.save();
+                    ctx.setLineDash([]);
+                    ctx.strokeStyle = ctx.fillStyle = late ? '#c4b5fd' : '#67e8f9';
+                    ctx.lineWidth = 2;
+                    ctx.beginPath();
+                    ctx.moveTo(xs, y + 4); ctx.lineTo(xs, y + 16);
+                    ctx.moveTo(x1, y + 10); ctx.lineTo(xs, y + 10);
+                    ctx.stroke();
+                    if (x2 - x1 > 30) {
+                        ctx.font = 'bold 11px sans-serif';
+                        ctx.textAlign = 'left';
+                        ctx.textBaseline = 'top';
+                        ctx.fillText(late ? '遅い' : '早い', Math.min(x1, xs), y + 18);
+                    }
+                    ctx.restore();
+                }
 
                 // Tolerance preview: dashed lines at ±toleranceCents while slider is active
                 if (showTolerancePreview && n.role === 'call') {

@@ -16,7 +16,7 @@ export interface ScoreFrame {
     time: number;       // 曲の時刻（秒）。マイク遅延・解析窓を補正済み
     wall: number;       // 実時間（秒）。ビブラートの速さなど、テンポに左右されない計算に使う
     userPitch: number;  // 0 = お手本が鳴る時間に吹いていない
-    guidePitch: number;
+    guidePitch: number; // 0 = お手本が鳴っていない（音の入りの測定だけに使い、点数には入れない）
     diffCents: number;
     hasVibrato: boolean;
     probe?: BleedProbe | null; // お手本の拾い込みかどうかを、あとで判定し直すための材料
@@ -56,6 +56,8 @@ export interface ScoreResult {
     // 反復練習のための苦手区間（複数）
     // 直すと点がいちばん伸びる音（多くて 3 つ）
     fixSpots?: (FixSpot & { practiceStart: number; practiceEnd: number })[];
+    // 音の入りの早い・遅い。測れる音が少ないときは null（点数には入れない）
+    timing?: TimingResult | null;
     // ループ練習で、最後の 1 周だけを採点した結果か
     looped?: boolean;
     // スピーカーのお手本をマイクが拾っていたか（点数には入れていない）
@@ -71,6 +73,8 @@ export interface ScoreResult {
 }
 
 import type { BleedProbe } from './bleed';
+import { measureTiming } from './timing';
+import type { TimingResult } from './timing';
 import { PerformanceAdvisor } from './PerformanceAdvisor';
 
 // Helper for note names
@@ -142,8 +146,9 @@ export class ScoreAnalyzer {
         const looped = this.passes.length > 0;
         for (const p of this.passes) {
             const inside = (f: ScoreFrame) => f.time >= p.start && f.time <= p.end;
+            const graded = (f: ScoreFrame) => f.guidePitch > 0 && inside(f);
             const partial = pos >= p.start && pos < p.start + (p.end - p.start) * 0.8;
-            if (!partial && this.frames.some(inside)) continue;
+            if (!partial && this.frames.some(graded)) continue;
             this.frames = [...p.frames, ...this.frames.filter(f => !inside(f))];
         }
         this.passes = [];
@@ -155,14 +160,14 @@ export class ScoreAnalyzer {
      * userPitch = 0 は「お手本が鳴っているのに吹いていない」として記録する（吹けた長さに使う）。
      */
     feed(time: number, userPitch: number, guidePitch: number, wall: number = time, probe: BleedProbe | null = null) {
-        if (!(guidePitch > 0)) return;
+        if (!(guidePitch > 0)) guidePitch = 0;
         const voiced = userPitch > 0;
         this.frames.push({
             time,
             wall,
             userPitch: voiced ? userPitch : 0,
             guidePitch,
-            diffCents: voiced ? 1200 * Math.log2(userPitch / guidePitch) : 0,
+            diffCents: voiced && guidePitch > 0 ? 1200 * Math.log2(userPitch / guidePitch) : 0,
             hasVibrato: false,
             probe,
         });
@@ -173,6 +178,7 @@ export class ScoreAnalyzer {
         const out: ScoreFrame[][] = [];
         let cur: ScoreFrame[] = [];
         for (const f of frames) {
+            if (!(f.guidePitch > 0)) continue;
             const p = cur[cur.length - 1];
             if (p && (f.time < p.time || f.wall - p.wall > 0.15 ||
                 Math.abs(1200 * Math.log2(f.guidePitch / p.guidePitch)) > 80)) {
@@ -293,10 +299,15 @@ export class ScoreAnalyzer {
         return out;
     }
 
+    /** 音の入りの早い・遅い */
+    measureTiming(notes: { time: number; duration: number; midi: number }[]): TimingResult | null {
+        return measureTiming(this.frames, notes);
+    }
+
     /** 曲のうち、お手本に沿って演奏した音の割合（0〜1）。途中で止めた演奏を自己ベストにしないために使う */
     playedRatio(notes: { time: number; duration: number }[]): number {
         if (notes.length === 0) return 0;
-        const times = this.frames.map(f => f.time).sort((a, b) => a - b);
+        const times = this.frames.filter(f => f.guidePitch > 0).map(f => f.time).sort((a, b) => a - b);
         let n = 0;
         for (const note of notes) {
             let lo = 0, hi = times.length;
@@ -389,7 +400,7 @@ export class ScoreAnalyzer {
     }
 
     private gradePhrase(phrase: import('./types').Phrase, source: ScoreFrame[]): { result: import('./types').PhraseResult; scoop: boolean } | null {
-        const frames = source.filter(f => f.time >= phrase.startTime && f.time <= phrase.endTime);
+        const frames = source.filter(f => f.guidePitch > 0 && f.time >= phrase.startTime && f.time <= phrase.endTime);
         if (frames.length === 0) return null;
 
         // しゃくり: 出だし 0.3 秒で、50 セント以上低い所から目標の音へ上がっている
