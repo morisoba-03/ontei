@@ -7,6 +7,8 @@ import { PracticeControlPanel } from './components/PracticeControlPanel';
 import { ScoreResultModal } from './components/ScoreResultModal';
 import { RecordingPlayer } from './components/RecordingPlayer';
 import { ResetConfirmModal } from './components/ResetConfirmModal';
+import { LatencyGuideModal } from './components/LatencyGuideModal';
+import { shouldInviteLatency, markLatencyLater } from './lib/latency';
 import { ToastContainer } from './components/Toast';
 import { toast } from './lib/toast';
 import { PitchIndicator } from './components/PitchIndicator';
@@ -52,6 +54,31 @@ function App() {
   // 点が付いたとき。0 点でも、お手本の拾い込みの説明があるときは開ける
   const hasResult = !!state.scoreResult && (state.scoreResult.totalScore > 0 || !!state.scoreResult.bleed);
   const [isMicOn, setIsMicOn] = useState(!!audioEngine.micStream);
+
+  // マイクの遅れの測定。'invite' = 初めての人への案内、'manual' = 設定から開いた
+  const [latencyGuide, setLatencyGuide] = useState<'invite' | 'manual' | null>(null);
+  const latencyInvited = useRef(false);
+  // マイクが使えて、ほかの画面を開いておらず、まだ演奏していないときだけ案内する
+  const canInviteLatency = isMicOn && !state.isPlaying && !state.scoreResult && state.loadingProgress === null
+    && !showWelcome && !showResume && !showMicPermission && !showSettings && !showPractice && !showPresets
+    && !showReset && !showSaveModal && !showImportExport && !showScalePractice && !showTrackSelector
+    && !showMicSelector && !recordingBlob;
+  useEffect(() => {
+    if (!canInviteLatency || latencyInvited.current) return;
+    const timer = setTimeout(() => {
+      latencyInvited.current = true; // 1 回の起動で 1 度だけ
+      try { if (shouldInviteLatency(localStorage)) setLatencyGuide('invite'); } catch { /* ignore */ }
+    }, 800);
+    return () => clearTimeout(timer);
+  }, [canInviteLatency]);
+
+  const closeLatencyGuide = () => {
+    if (latencyGuide === 'invite') {
+      // 測定できていれば、この回数は使われない
+      try { markLatencyLater(localStorage); } catch { /* ignore */ }
+    }
+    setLatencyGuide(null);
+  };
 
   const handleWelcomeClose = () => {
     localStorage.setItem(VISITED_KEY, '1');
@@ -137,6 +164,7 @@ function App() {
   // Keyboard shortcuts
   useEffect(() => {
     const handleKey = async (e: KeyboardEvent) => {
+      if (latencyGuide) return; // 測定中に再生や録音が始まらないように
       const tag = (e.target as HTMLElement).tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || (e.target as HTMLElement).isContentEditable) return;
 
@@ -161,7 +189,7 @@ function App() {
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [toggleMic]);
+  }, [toggleMic, latencyGuide]);
 
   return (
     <div className="w-screen h-[100dvh] bg-[#1a1a1a] text-white overflow-hidden flex flex-col">
@@ -287,7 +315,7 @@ function App() {
         <PitchIndicator />
 
         {/* Overlays */}
-        {showSettings && <SettingsPanel onClose={() => setShowSettings(false)} />}
+        {showSettings && <SettingsPanel onClose={() => setShowSettings(false)} onMeasureLatency={() => setLatencyGuide('manual')} />}
         {showPractice && <PracticeControlPanel audioEngine={engine} isPracticing={state.isPracticing} onClose={() => {
           engine.stopPractice();
           setShowPractice(false);
@@ -384,6 +412,7 @@ function App() {
           onCancel={handleMicPermissionCancel}
         />
       )}
+      {latencyGuide && <LatencyGuideModal onClose={closeLatencyGuide} />}
       {/* Toast Notifications */}
       <ToastContainer hidden={showResult && !!state.scoreResult} />
 
