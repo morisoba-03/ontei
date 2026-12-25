@@ -646,8 +646,9 @@ export class AudioEngine {
         // hold（つなぎ）フレームは実測でなく直前値の複製なので、音程は採点せず「吹いていない」と数える
         // 時刻はお手本を引いた時刻（遅延補正済み）。シーク直後などで、まだ再生していない範囲の音は数えない
         const current = !!at && at.pass === this._passId && at.time >= this._scoreFrom;
-        if (this.state.isPlaying && current && at.graded) {
-            this.scoreAnalyzer.feed(at.time, held ? 0 : freq, guideFreq, at.wall, probe);
+        // お手本が鳴っていない間・聴くだけの間の音は、音の入り（早い・遅い）を見るためだけに残す
+        if (this.state.isPlaying && current) {
+            this.scoreAnalyzer.feed(at.time, held ? 0 : freq, at.graded ? guideFreq : 0, at.wall, probe);
         }
 
         // Update History (Only when playing)
@@ -973,6 +974,9 @@ export class AudioEngine {
                 result.difficultSections = this.detectDifficultSections();
                 result.fixSpots = this.scoreAnalyzer.findFixSpots().map(f => ({ ...f, ...this.practiceRange(f.start, f.end) }));
             }
+            // 音の入り。MP3 から抽出したお手本は、音の頭の時刻が正確でないので測らない
+            result.timing = this.hasContinuousGuide() ? null
+                : this.scoreAnalyzer.measureTiming(this.state.midiGhostNotes.filter(n => !this.isListenOnly(n)));
             // ノート別ヒートマップを集計（演奏後の色分け表示用）
             const heatmap = this.scoreAnalyzer.computeHeatmap(this.state.midiGhostNotes);
             this.updateState({ scoreResult: result, noteHeatmap: heatmap.length > 0 ? heatmap : undefined });

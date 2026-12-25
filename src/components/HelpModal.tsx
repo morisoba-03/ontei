@@ -200,6 +200,7 @@ export function HelpModal({ onClose }: HelpModalProps) {
                                         { label: '音程', color: 'text-blue-400', desc: 'ガイドの音程と自分の吹いた音程がどれだけ一致しているかを表します。25 セント以内のズレは満点で、そこから離れるほど下がります。' },
                                         { label: '安定性', color: 'text-green-400', desc: '一つの音の中での細かい揺れの少なさです。お手本より高い・低いは関係なく、ビブラートも揺れには数えません。' },
                                         { label: '吹けた長さ', color: 'text-orange-400', desc: 'お手本の音が鳴る時間のうち、実際に吹けていた割合です。短い息継ぎでは下がりません。総合点にはこの割合を掛けるので、吹けない音が多いほど大きく下がります。' },
+                                        { label: '音の入り', color: 'text-cyan-300', desc: 'お手本の音の頭より早く入ったか、遅く入ったかを数えます。点数には入りません。演奏後、早い音・遅い音には音符の下に印が付きます。同じ高さの音をつなげて吹いたところと、MP3 のお手本では測れません。' },
                                         { label: '表現の加点', color: 'text-pink-400', desc: 'ビブラートとしゃくりは 1 回につき 1 点、最大 5 点まで加点されます。使わなくても、正確に吹けば満点が取れます。' },
                                     ].map(({ label, color, desc }) => (
                                         <div key={label} className="bg-white/5 border border-white/10 rounded-xl p-4">

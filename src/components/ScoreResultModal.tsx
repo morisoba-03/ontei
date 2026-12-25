@@ -3,6 +3,7 @@ import { useState } from 'react';
 import type { ScoreResult } from '../lib/ScoreAnalyzer';
 import { audioEngine } from '../lib/AudioEngine';
 import { noteName, pitchClassNames } from '../lib/pitch';
+import { TIMING_OK_MS } from '../lib/timing';
 import { toast } from '../lib/toast';
 import { X, Trophy, Activity, Target, Zap, TrendingUp, TrendingDown, AlertCircle, CheckCircle, Info, Repeat, ListChecks, Play, ChevronDown } from 'lucide-react';
 import { cn } from '../lib/utils';
@@ -42,6 +43,12 @@ export const ScoreResultModal: React.FC<Props> = ({ result, onClose }) => {
     const [showDetails, setShowDetails] = useState(false);
     const { bestGhostScore, a4Reference, noteNotation } = audioEngine.state;
     const spots = result.totalScore > 0 ? result.fixSpots ?? [] : [];
+
+    const timing = result.timing;
+    const avg = timing?.averageMs ?? 0;
+    const timingLabel = Math.abs(avg) > TIMING_OK_MS / 2
+        ? `全体に ${Math.abs(avg)} ミリ秒${avg > 0 ? '遅め' : '早め'}`
+        : timing && timing.ok >= timing.notes.length * 0.8 ? 'よく合っています' : '音によってばらつきます';
 
     const practiceSpot = (s: { practiceStart: number; practiceEnd: number }) => {
         onClose();
@@ -135,6 +142,26 @@ export const ScoreResultModal: React.FC<Props> = ({ result, onClose }) => {
                         ))}
                     </div>
 
+                    {/* 音の入り */}
+                    {result.totalScore > 0 && timing && (
+                        <div className="bg-white/5 px-3 py-2.5 rounded-xl border border-white/5">
+                            <div className="flex items-baseline justify-between gap-2">
+                                <span className="text-[11px] text-white/50 whitespace-nowrap">音の入り</span>
+                                <span className="text-sm font-bold text-white/90 whitespace-nowrap">{timingLabel}</span>
+                            </div>
+                            <div className="flex h-1.5 mt-2 rounded-full overflow-hidden bg-white/10">
+                                <div className="bg-cyan-300" style={{ flex: timing.early }} />
+                                <div className="bg-emerald-400" style={{ flex: timing.ok }} />
+                                <div className="bg-violet-300" style={{ flex: timing.late }} />
+                            </div>
+                            <div className="flex justify-between text-[11px] mt-1.5">
+                                <span className="text-cyan-300">早い {timing.early}</span>
+                                <span className="text-emerald-300">合っている {timing.ok}</span>
+                                <span className="text-violet-300">遅い {timing.late}</span>
+                            </div>
+                        </div>
+                    )}
+
                     <p className="text-white/80 leading-relaxed text-sm">{result.comment}</p>
 
                         {result.bleed && (
@@ -203,6 +230,12 @@ export const ScoreResultModal: React.FC<Props> = ({ result, onClose }) => {
                     {showDetails && result.totalScore > 0 && (
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
                     <div className="space-y-5">
+                        {timing && (
+                            <p className="text-xs text-white/60 leading-relaxed bg-white/5 rounded-xl p-3">
+                                音の入りは点数に入りません。お手本の頭から {TIMING_OK_MS} ミリ秒以内を「合っている」としています。早い音・遅い音は、画面を閉じると音符の下に印が出ます。
+                                {Math.abs(avg) > TIMING_OK_MS && ' 全体が同じ向きにずれるときは、設定の「マイク遅延補正」で自動測定をすると直ることがあります。'}
+                            </p>
+                        )}
                         {/* ピッチ傾向バー */}
                         <div className="space-y-1.5">
                             <div className="flex justify-between text-[10px] text-white/40 uppercase font-bold">
