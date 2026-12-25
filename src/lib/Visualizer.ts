@@ -568,10 +568,7 @@ export class Visualizer {
         // Draw Pitch History
         const allowDrawPitch = !isCalibrating;
         if (allowDrawPitch && pitchHistory && pitchHistory.length) {
-            const getPitchVisOffsetSec = () => 0.05;
-            const LAG_MS = Math.round((getPitchVisOffsetSec()) * 1000);
-            const lag = LAG_MS / 1000;
-            const drawUntil = (playbackPosition - lag);
+            const drawUntil = playbackPosition;
             const A4Frequency = state.a4Reference ?? 440;
 
             const vmin = 36 + Math.round((132 - 36 - total) * (verticalOffset / 100));

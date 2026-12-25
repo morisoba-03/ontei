@@ -114,6 +114,7 @@ export const ScoreResultModal: React.FC<Props> = ({ result, onClose }) => {
                         <div className="flex items-center gap-5">
                             <div>
                                 <div className="text-xs font-bold tracking-widest text-white/40 uppercase mb-1">Total Score</div>
+                                {result.looped && <div className="text-[10px] text-white/50 mb-1">ループ最後の 1 周の点数</div>}
                                 <div className="text-7xl font-black text-transparent bg-clip-text bg-gradient-to-br from-white to-white/40 leading-none">
                                     {result.totalScore}
                                     <span className="text-xl text-white/30 font-normal ml-1">pts</span>

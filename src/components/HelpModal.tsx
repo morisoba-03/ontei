@@ -295,7 +295,7 @@ export function HelpModal({ onClose }: HelpModalProps) {
                                     <p><span className="text-white font-medium">メトロノーム</span> — 音量と音色（<span className="text-white">ビープ / クリック / ウッド</span>）を選べます。鳴らすタイミング（常時・録音時のみ等）も切り替えられます。</p>
                                     <p><span className="text-white font-medium">オクターブ自動調整・口笛の音域</span> — 曲を読み込むと、お手本が「口笛の音域」（初期設定 C5〜G7、出しやすい音 C6）に収まるようオクターブを自動で合わせます。音域は自分に合わせて変えられ、「今の曲を音域に合わせる」で合わせ直せます。</p>
                                     <p><span className="text-white font-medium">マイク感度 (Gate)</span> — 小さな音を拾う／雑音を抑えるしきい値を調整します。</p>
-                                    <p><span className="text-white font-medium">入力遅延の補正</span> — マイクや環境による遅れを補正し、判定タイミングを合わせます。</p>
+                                    <p><span className="text-white font-medium">マイク遅延補正</span> — マイクや環境による遅れを補正し、判定タイミングを合わせます。端末ごとに違うので、最初に一度「自動測定」を押してください（イヤホンを外し、音量を上げて）。</p>
                                 </div>
                             </section>
                         </div>
@@ -344,7 +344,7 @@ export function HelpModal({ onClose }: HelpModalProps) {
                                     <li><span className="font-bold text-white">音が聞こえない:</span> スマホのマナーモードを解除し、音量がゼロになっていないか確認してください。ガイド音／伴奏音がOFFになっていないかも確認しましょう。</li>
                                     <li><span className="font-bold text-white">音程が1オクターブずれて判定される:</span> 「オクターブ調整」または「オクターブ自動調整」で、ガイドを自分の音域に合わせてください。</li>
                                     <li><span className="font-bold text-white">判定が厳しすぎる／甘すぎる:</span> 設定の「厳しさプリセット」や「許容誤差」で調整できます。</li>
-                                    <li><span className="font-bold text-white">タイミングがズレる:</span> 設定の「入力遅延の補正」を調整すると改善することがあります。</li>
+                                    <li><span className="font-bold text-white">タイミングがズレる:</span> 設定の「マイク遅延補正」で「自動測定」を押してください。</li>
                                     <li><span className="font-bold text-white">マイリストの曲が消えた:</span> マイリストはこの端末のブラウザの中に保存されます。ブラウザのデータを消すと消えるため、大切な曲は「入出力」から書き出しておいてください（サークルの課題曲は消えません）。</li>
                                     <li><span className="font-bold text-white">表示がおかしい:</span> ページを再読み込み（リロード）してみてください。</li>
                                 </ul>

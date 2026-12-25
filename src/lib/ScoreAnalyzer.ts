@@ -43,6 +43,8 @@ export interface ScoreResult {
     phraseScores: import('./types').PhraseResult[];
     weakNotes: { noteIndex: number; diff: number; count: number }[];
     // 反復練習のための苦手区間（複数）
+    // ループ練習で、最後の 1 周だけを採点した結果か
+    looped?: boolean;
     difficultSections?: {
         start: number;          // 苦手区間の生の開始時刻（秒）
         end: number;            // 苦手区間の生の終了時刻（秒）
@@ -72,6 +74,8 @@ const rmsOf = (a: number[]) => Math.sqrt(mean(a.map(x => x * x)));
 
 export class ScoreAnalyzer {
     private frames: ScoreFrame[] = [];
+    // ループの区間ごとに、最後に吹き終えた 1 周
+    private passes: { start: number; end: number; frames: ScoreFrame[] }[] = [];
     private advisor = new PerformanceAdvisor();
 
     // 音の変わり目は口の動きと解析窓の都合で必ず曖昧になるため、前後これだけは採点しない（秒）
@@ -84,6 +88,35 @@ export class ScoreAnalyzer {
 
     reset() {
         this.frames = [];
+        this.passes = [];
+    }
+
+    /** t（秒）以降の記録を消す（戻って吹き直すとき） */
+    dropFrom(t: number) {
+        this.frames = this.frames.filter(f => f.time < t);
+    }
+
+    /** ループの終端に来た: この周の記録をしまう。同じ区間の前の周は捨てる */
+    closePass(start: number, end: number) {
+        this.passes = this.passes.filter(p => p.start !== start || p.end !== end);
+        this.passes.push({ start, end, frames: this.frames.filter(f => f.time >= start && f.time <= end) });
+        this.frames = [];
+    }
+
+    /**
+     * 演奏を止めた: 採点に使う周を決める。途中まで（8 割未満）の周は使わず、その前の周を使う。
+     * pos は止めた位置。ループしていたら true
+     */
+    settlePasses(pos: number): boolean {
+        const looped = this.passes.length > 0;
+        for (const p of this.passes) {
+            const inside = (f: ScoreFrame) => f.time >= p.start && f.time <= p.end;
+            const partial = pos >= p.start && pos < p.start + (p.end - p.start) * 0.8;
+            if (!partial && this.frames.some(inside)) continue;
+            this.frames = [...p.frames, ...this.frames.filter(f => !inside(f))];
+        }
+        this.passes = [];
+        return looped;
     }
 
     /**

@@ -452,6 +452,7 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
                                 <button onClick={handleCalibrate} disabled={isCalibrating} className={`w-full py-1.5 mt-2 rounded-md text-xs font-bold transition-all flex items-center justify-center gap-2 ${isCalibrating ? 'bg-pink-500/20 text-pink-300' : 'bg-pink-500/20 hover:bg-pink-500/30 text-pink-400 hover:text-pink-300'}`}>
                                     {isCalibrating ? (<><span className="w-2 h-2 bg-pink-500 rounded-full animate-ping" />測定中... (音が出ます)</>) : "自動測定 (キャリブレーション)"}
                                 </button>
+                                <p className="text-[10px] text-white/30">端末ごとに違うので、一度測定してください。イヤホンを外し、音量を上げて、静かな場所で</p>
                             </div>
                         </div>
                     </div>
