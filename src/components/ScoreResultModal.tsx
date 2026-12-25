@@ -138,6 +138,13 @@ export const ScoreResultModal: React.FC<Props> = ({ result, onClose }) => {
                             <p className="text-white/85 leading-relaxed text-sm">{result.comment}</p>
                         </div>
 
+                        {result.bleed && (
+                            <div className="flex items-start gap-2.5 p-3 rounded-xl border text-xs leading-relaxed bg-blue-500/10 border-blue-500/25 text-blue-200">
+                                <Info size={14} className="shrink-0 mt-0.5 text-blue-400" />
+                                <span>お手本の音をマイクが拾っていたので、その分は点数から除きました。イヤホンを使うか、お手本の音量を下げるとより正確になります。</span>
+                            </div>
+                        )}
+
                         {/* ベスト・改善点サマリー */}
                         <div className="grid grid-cols-2 gap-3">
                             <div className="p-3 bg-emerald-500/10 rounded-xl border border-emerald-500/25">

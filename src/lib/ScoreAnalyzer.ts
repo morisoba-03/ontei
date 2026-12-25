@@ -9,6 +9,7 @@ export interface ScoreFrame {
     guidePitch: number;
     diffCents: number;
     hasVibrato: boolean;
+    probe?: BleedProbe | null; // お手本の拾い込みかどうかを、あとで判定し直すための材料
     centerCents?: number; // ビブラート中だけ: 揺れの中心のズレ
 }
 
@@ -45,6 +46,8 @@ export interface ScoreResult {
     // 反復練習のための苦手区間（複数）
     // ループ練習で、最後の 1 周だけを採点した結果か
     looped?: boolean;
+    // スピーカーのお手本をマイクが拾っていたか（点数には入れていない）
+    bleed?: boolean;
     difficultSections?: {
         start: number;          // 苦手区間の生の開始時刻（秒）
         end: number;            // 苦手区間の生の終了時刻（秒）
@@ -55,6 +58,7 @@ export interface ScoreResult {
     }[];
 }
 
+import type { BleedProbe } from './bleed';
 import { PerformanceAdvisor } from './PerformanceAdvisor';
 
 // Helper for note names
@@ -91,6 +95,21 @@ export class ScoreAnalyzer {
         this.passes = [];
     }
 
+    /**
+     * 演奏を止めたあとの見直し: お手本の拾い込みだった音を「吹いていない」に直す。
+     * 漏れ方は演奏しながら学習するので、最初のうちに見逃した分をここで取り除く。直した音の時刻を返す
+     */
+    silence(isBleed: (p: BleedProbe) => boolean): Set<number> {
+        const times = new Set<number>();
+        for (const f of [...this.frames, ...this.passes.flatMap(p => p.frames)]) {
+            if (!(f.userPitch > 0) || !f.probe || !isBleed(f.probe)) continue;
+            f.userPitch = 0;
+            f.diffCents = 0;
+            times.add(f.time);
+        }
+        return times;
+    }
+
     /** t（秒）以降の記録を消す（戻って吹き直すとき） */
     dropFrom(t: number) {
         this.frames = this.frames.filter(f => f.time < t);
@@ -123,7 +142,7 @@ export class ScoreAnalyzer {
      * 1 回の解析結果を記録する。
      * userPitch = 0 は「お手本が鳴っているのに吹いていない」として記録する（吹けた長さに使う）。
      */
-    feed(time: number, userPitch: number, guidePitch: number, wall: number = time) {
+    feed(time: number, userPitch: number, guidePitch: number, wall: number = time, probe: BleedProbe | null = null) {
         if (!(guidePitch > 0)) return;
         const voiced = userPitch > 0;
         this.frames.push({
@@ -133,6 +152,7 @@ export class ScoreAnalyzer {
             guidePitch,
             diffCents: voiced ? 1200 * Math.log2(userPitch / guidePitch) : 0,
             hasVibrato: false,
+            probe,
         });
     }
 

@@ -5,6 +5,7 @@ export interface AnalysisStamp {
     time: number;    // 曲の時刻（遅延補正済み）
     wall: number;    // 実時間（秒）
     graded: boolean; // 採点の対象か
+    id: number;      // 解析に出した順の番号
     pass: number;    // 何周目か（シーク・ループの折り返しごとに変わる）
 }
 

@@ -1,3 +1,4 @@
+import { BleedDetector, BLEED_LAGS, type BleedProbe } from './bleed';
 import { migrateLatency, findOnset, settleLatency } from './latency';
 import { SCORE_VERSION } from './ScoreAnalyzer';
 import type { AnalysisStamp } from './audio/AnalysisProcessor';
@@ -79,6 +80,14 @@ export class AudioEngine {
     // Gain Nodes
     masterGain: GainNode | null = null;
     melodyGain: GainNode | null = null;
+    private refAnalyser: AnalyserNode | null = null;
+    private refData: Float32Array<ArrayBuffer> | null = null;
+    private bleed = new BleedDetector();
+    // 解析の結果を待っている間、そのときのマイクの音と鳴らした音を取っておく
+    private bleedInputs = new Map<number, { mic: Float32Array; refs: Float32Array[] }>();
+    private _analysisId = 0;
+    private _bleedCount = 0;
+    private _bleedNotified = false;
     accompGain: GainNode | null = null;
 
     // Playback State
@@ -346,6 +355,11 @@ export class AudioEngine {
         if (!this.masterGain && this.audioCtx) {
             this.masterGain = this.audioCtx.createGain();
             this.masterGain.connect(this.audioCtx.destination);
+            // アプリが鳴らした音の控え（約 0.7 秒ぶん）。マイクに漏れたお手本を見分けるために使う
+            this.refAnalyser = this.audioCtx.createAnalyser();
+            this.refAnalyser.fftSize = 32768;
+            this.refData = new Float32Array(this.refAnalyser.fftSize);
+            this.masterGain.connect(this.refAnalyser);
             // Setup other nodes...
             this.melodyGain = this.audioCtx.createGain();
             this.melodyGain.connect(this.masterGain);
@@ -413,7 +427,7 @@ export class AudioEngine {
 
                 // ゲート用に圧縮前の生信号をタップ（gateThreshold は生マイク dBFS 基準のため）
                 this.gateAnalyser = this.audioCtx.createAnalyser();
-                this.gateAnalyser.fftSize = 1024;
+                this.gateAnalyser.fftSize = 2048;
                 this.micSource.connect(this.gateAnalyser);
                 this.gateData = new Float32Array(this.gateAnalyser.fftSize);
             } else {
@@ -425,6 +439,7 @@ export class AudioEngine {
             }
 
             this.micData = new Float32Array(this.micAnalyser.fftSize);
+            this.bleed.reset(); // マイクが変わると漏れ方も変わる
 
             // Init Processor — pass analysisRate and holdMs so pitch bridging stays appropriate
             this.analysisProcessor.init(
@@ -514,8 +529,32 @@ export class AudioEngine {
 
         // Offload analysis to Worker
         // 結果は少し遅れて届くので、「いつの音か」を一緒に渡しておく
-        const at = { time, wall: this.audioCtx.currentTime, graded, pass: this._passId };
+        const at = { time, wall: this.audioCtx.currentTime, graded, id: ++this._analysisId, pass: this._passId };
+        if (this.state.isPlaying) this.captureForBleed(at.id, guideFreq);
         this.analysisProcessor.processAsync(this.micData, guideFreq, minRms, externalRms, this.state.octaveFreeJudge ?? true, at);
+    }
+
+    /** マイクの音と、その時に漏れて届くはずの「鳴らした音」をそろえて取り、漏れ方を学習する */
+    private captureForBleed(id: number, guideFreq: number) {
+        const source = this.gateAnalyser ?? this.micAnalyser; // スマホは圧縮前の音を使う（漏れの比が変わらない）
+        if (!source || !this.refAnalyser || !this.refData || !this.audioCtx) return;
+        const mic = new Float32Array(source.fftSize);
+        // 2 つを読む間に音声処理が進むと位置がずれるので、そのときだけ読み直す
+        for (let i = 0; i < 3; i++) {
+            const t = this.audioCtx.currentTime;
+            source.getFloatTimeDomainData(mic);
+            this.refAnalyser.getFloatTimeDomainData(this.refData);
+            if (this.audioCtx.currentTime === t) break;
+        }
+        const refs = BLEED_LAGS.map(lag => {
+            const back = Math.round(((this.state.inputLatency || 0) + lag) * this.audioCtx!.sampleRate);
+            const start = Math.max(0, Math.min(this.refData!.length - mic.length, this.refData!.length - mic.length - back));
+            return this.refData!.slice(start, start + mic.length);
+        });
+        this.bleed.learn(mic, refs, guideFreq, this.audioCtx.sampleRate);
+        this.bleedInputs.set(id, { mic, refs });
+        // 結果が返らなかった分をためない
+        for (const k of this.bleedInputs.keys()) if (k < id - 30) this.bleedInputs.delete(k);
     }
 
     /** いまマイクに届いている音が、曲のどの時刻に吹かれたものか（秒） */
@@ -550,11 +589,26 @@ export class AudioEngine {
         return win / 2 / sr;
     }
 
-    private handleAnalysisResult(result: { freq: number, conf: number, guideFreq: number, held?: boolean, at?: AnalysisStamp }) {
+    private handleAnalysisResult(result: { freq: number, conf: number, guideFreq: number, held?: boolean, rawFreq?: number, at?: AnalysisStamp }) {
         if (!this.audioCtx) return;
 
         // Use the guideFreq that was computed at analysis time (avoids timing race from re-calculating here)
-        const { freq, conf, guideFreq, held, at } = result;
+        const { guideFreq, held, at } = result;
+        let { freq, conf } = result;
+
+        // お手本がスピーカーからマイクに漏れただけの音は「吹いていない」と扱う
+        let probe: BleedProbe | null = null;
+        const input = at && this.bleedInputs.get(at.id);
+        if (input) {
+            this.bleedInputs.delete(at.id);
+            probe = this.bleed.probe(input.mic, input.refs, result.rawFreq ?? freq, guideFreq, this.audioCtx.sampleRate);
+            if (this.bleed.isBleed(probe)) {
+                freq = 0;
+                conf = 0;
+                probe = null;
+                this.noteBleed();
+            }
+        }
 
         // Update Meter Color
         let meterColor = '#00FFFF'; // Default Cyan
@@ -589,7 +643,7 @@ export class AudioEngine {
         // 時刻はお手本を引いた時刻（遅延補正済み）。シーク直後などで、まだ再生していない範囲の音は数えない
         const current = !!at && at.pass === this._passId && at.time >= this._scoreFrom;
         if (this.state.isPlaying && current && at.graded) {
-            this.scoreAnalyzer.feed(at.time, held ? 0 : freq, guideFreq, at.wall);
+            this.scoreAnalyzer.feed(at.time, held ? 0 : freq, guideFreq, at.wall, probe);
         }
 
         // Update History (Only when playing)
@@ -633,6 +687,14 @@ export class AudioEngine {
         if (!this.state.isPlaying) {
             this.draw();
         }
+    }
+
+    /** 拾い込みが続いたら、一度だけ知らせる */
+    private noteBleed() {
+        this._bleedCount++;
+        if (this._bleedCount < 60 || this._bleedNotified) return;
+        this._bleedNotified = true;
+        toast.show('お手本の音をマイクが拾っています。点数には入れませんが、イヤホンを使うとより正確です', 'info', { duration: 6000 });
     }
 
     // Practice State Methods
@@ -853,6 +915,8 @@ export class AudioEngine {
         this.state.scoreResult = null; // Clear previous score
         this.state.noteHeatmap = undefined; // 前回のヒートマップを消去
         this.scoreAnalyzer.reset();
+        this.bleedInputs.clear();
+        this._bleedCount = 0;
         this.processedPhrases.clear();
         this._scoreFrom = this.state.playbackPosition;
         this._runSig = this.isGenerativePractice() ? '' : this.songSignature();
@@ -889,10 +953,17 @@ export class AudioEngine {
         } catch { /* ignore */ }
 
         if (this.scoreAnalyzer) {
+            // 学習が済む前に見逃した拾い込みを取り除く（線の記録からも消す）
+            const silenced = this.scoreAnalyzer.silence(p => this.bleed.isBleed(p));
+            if (silenced.size > 0) this.state.pitchHistory = this.state.pitchHistory.filter(p => !silenced.has(p.time));
             // ループしたときは、周を混ぜずに最後の 1 周だけを採点する
             const looped = this.scoreAnalyzer.settlePasses(this.state.playbackPosition);
             const result = this.scoreAnalyzer.summarize(this.state.phrases);
             result.looped = looped;
+            result.bleed = this._bleedCount + silenced.size >= 30;
+            if (result.bleed && result.totalScore === 0) {
+                result.comment = '吹いている音は見つかりませんでした。マイクが拾っていたのは、スピーカーから出たお手本の音です。';
+            }
             // 複数の苦手区間を検出して結果に添付
             if (result) {
                 result.difficultSections = this.detectDifficultSections();
@@ -1444,6 +1515,7 @@ export class AudioEngine {
         }
 
         const shiftBefore = this.guideShift();
+        if (updates.inputLatency !== undefined && updates.inputLatency !== this.state.inputLatency) this.bleed.reset();
         this.state = { ...this.state, ...updates };
 
         // Seek detection
