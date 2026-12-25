@@ -2,18 +2,9 @@ import { useState, useEffect } from 'react';
 import { X } from 'lucide-react';
 import { audioEngine } from '../lib/AudioEngine';
 import { cn } from '../lib/utils';
-import { freqToMidi } from '../lib/pitch';
+import { noteName } from '../lib/pitch';
 
-const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
-const NOTE_NAMES_KATA = ['ド', 'ド#', 'レ', 'レ#', 'ミ', 'ファ', 'ファ#', 'ソ', 'ソ#', 'ラ', 'ラ#', 'シ'];
-function freqToNoteName(freq: number, a4: number): string {
-    if (freq <= 0) return '';
-    const midi = Math.round(freqToMidi(freq, a4));
-    const pc = ((midi % 12) + 12) % 12;
-    const oct = Math.floor(midi / 12) - 1;
-    const names = audioEngine.state.noteNotation === 'katakana' ? NOTE_NAMES_KATA : NOTE_NAMES;
-    return names[pc] + oct;
-}
+const freqToNoteName = (freq: number, a4: number) => noteName(freq, a4, audioEngine.state.noteNotation);
 
 export function PitchIndicator() {
     const [pitchData, setPitchData] = useState<{

@@ -18,7 +18,7 @@ declare global {
 import { AnalysisProcessor } from './audio/AnalysisProcessor';
 import { v3WindowSamples } from './PitchEngineV3';
 import { fitOctaveToRange, type OctaveFit } from './guideRange';
-import { midiToFreq } from './pitch';
+import { midiToFreq, noteName } from './pitch';
 import { Visualizer } from './Visualizer';
 import { extractMelodyNotesFromBuffer } from './MelodyExtractor';
 import { PracticePatternGenerator } from './PracticePatternGenerator';
@@ -967,11 +967,14 @@ export class AudioEngine {
             // 複数の苦手区間を検出して結果に添付
             if (result) {
                 result.difficultSections = this.detectDifficultSections();
+                result.fixSpots = this.scoreAnalyzer.findFixSpots().map(f => ({ ...f, ...this.practiceRange(f.start, f.end) }));
             }
             // ノート別ヒートマップを集計（演奏後の色分け表示用）
             const heatmap = this.scoreAnalyzer.computeHeatmap(this.state.midiGhostNotes);
             this.updateState({ scoreResult: result, noteHeatmap: heatmap.length > 0 ? heatmap : undefined });
-            if (heatmap.length > 0 && this.state.showHeatmap) {
+            // 色の説明は、この端末で最初の一度だけ
+            if (heatmap.length > 0 && this.state.showHeatmap && !localStorage.getItem('ontei_heatmap_hint')) {
+                try { localStorage.setItem('ontei_heatmap_hint', '1'); } catch { /* ignore */ }
                 toast.show('ノートの色は音程の正確さを表します（緑=良 / 赤=要練習）', 'info', { duration: 4000 });
             }
             // 自己ベスト更新ならゴーストを保存。毎回変わる自動生成の練習と、曲の一部だけの演奏は対象外
@@ -981,8 +984,9 @@ export class AudioEngine {
             }
 
             // Suggest difficult section loop after a brief delay (1回のみ)
-            if (result && result.totalScore > 0 && result.totalScore < 95) {
-                setTimeout(() => this.suggestDifficultSection(), 800);
+            const spot = result.fixSpots?.[0];
+            if (spot && result.totalScore > 0 && result.totalScore < 95) {
+                setTimeout(() => this.suggestFixSpot(spot), 800);
             }
         }
         // Resume setInterval-based analysis for idle tuner display
@@ -1106,10 +1110,18 @@ export class AudioEngine {
         }
     }
 
-    private detectDifficultSection(): { start: number; end: number } | null {
-        const sections = this.detectDifficultSections();
-        if (sections.length === 0) return null;
-        return { start: sections[0].extendedStart, end: sections[0].extendedEnd };
+    /** 「そこだけ練習」の範囲: 直したい音の少し前から少し後まで。途中で切れないよう音の区切りに合わせる */
+    private practiceRange(start: number, end: number): { practiceStart: number; practiceEnd: number } {
+        let from = Math.max(0, start - 2);
+        let to = end + 1.5;
+        for (const n of this.guideNotes()) {
+            // 1〜3 秒前に始まる音があれば、その頭から
+            if (n.time >= start - 3 && n.time <= start - 1) from = n.time;
+        }
+        const after = this.guideNotes().find(n => n.time + n.duration >= end + 0.8 && n.time + n.duration <= end + 3);
+        // 最後の音がマイクから届くまでの余裕も足す
+        if (after) to = after.time + after.duration + 0.3;
+        return { practiceStart: Math.max(0, from - 0.2), practiceEnd: to };
     }
 
     // 複数の苦手区間を検出（克服リスト用）。前後 2 小節を含めた拡張範囲も返す。
@@ -1162,25 +1174,17 @@ export class AudioEngine {
         }).sort((a, b) => b.badRatio - a.badRatio);
     }
 
-    private suggestDifficultSection() {
-        const section = this.detectDifficultSection();
-        if (!section) return;
-        const fmt = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
-        toast.show(
-            `難所を検出しました（${fmt(section.start)}〜${fmt(section.end)}）`,
-            'info',
-            {
-                action: {
-                    label: 'この区間をループ練習',
-                    onClick: () => this.updateState({
-                        loopEnabled: true,
-                        loopStart: section.start,
-                        loopEnd: section.end
-                    })
-                },
-                duration: 10000
-            }
-        );
+    private suggestFixSpot(spot: { guidePitch: number; start: number; practiceStart: number; practiceEnd: number }) {
+        if (this.state.isPlaying) return;
+        const at = `${Math.floor(spot.start / 60)}:${String(Math.floor(spot.start % 60)).padStart(2, '0')}`;
+        const name = noteName(spot.guidePitch, this.state.a4Reference, this.state.noteNotation);
+        toast.show(`直したい音: ${name}（${at} あたり）`, 'info', {
+            action: {
+                label: 'そこだけ練習',
+                onClick: () => this.practiceSection(spot.practiceStart, spot.practiceEnd),
+            },
+            duration: 8000,
+        });
     }
 
     // 苦手区間プレイリストから1区間を選んでループ練習を開始する。
@@ -1240,10 +1244,12 @@ export class AudioEngine {
         if (this.playlistIndex >= this.playlistQueue.length) {
             // 全区間終了
             this.clearPlaylist();
+            // 終わったら止めて、練習した区間の結果を見られるようにする
+            this.stopPlayback();
             this.state.loopEnabled = false;
             toast.show('連続練習が完了しました', 'success', { duration: 3000 });
             this.notify();
-            return false;
+            return true;
         }
         this.playlistRepeatsLeft = this.playlistRepeatsEach;
         const next = this.playlistQueue[this.playlistIndex];
@@ -1599,6 +1605,8 @@ export class AudioEngine {
                 }
             }
         }
+
+        if (!this.state.isPlaying) return; // 連続練習が終わって停止した
 
         // Auto-Stop at End of Track
         const endPadding = 1.0; // Seconds to wait after last event

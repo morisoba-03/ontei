@@ -240,8 +240,8 @@ export function HelpModal({ onClose }: HelpModalProps) {
                                     苦手区間の集中練習
                                 </h3>
                                 <div className="space-y-2 text-sm text-white/70 ml-2">
-                                    <p>採点結果には、音程が外れやすかった <span className="text-white font-medium">苦手区間</span> が自動で検出されて並びます。</p>
-                                    <p>各区間の「ループ練習」で1か所を繰り返したり、<span className="text-orange-300 font-medium">「全区間を連続練習（各2回）」</span> ボタンで、すべての苦手区間を順番に集中練習できます。</p>
+                                    <p>採点結果には、直すと点が伸びる音が <span className="text-white font-medium">3 つまで</span> 並びます。「そこだけ練習」を押すと、その音の前後だけを繰り返します。「順番に練習」なら、並んだ音を 2 回ずつ続けて練習します。やめるときは画面下の「ループ解除」を押してください。</p>
+                                    <p>「くわしい結果を見る」には苦手区間の一覧もあります。区間を選んで1か所を繰り返したり、<span className="text-orange-300 font-medium">「全区間を連続練習（各2回）」</span> ボタンで、すべての苦手区間を順番に集中練習できます。</p>
                                 </div>
                             </section>
                         </div>

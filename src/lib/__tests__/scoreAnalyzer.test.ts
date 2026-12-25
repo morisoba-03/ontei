@@ -157,4 +157,13 @@ describe('採点', () => {
         lap(a, 0, 5);
         expect(a.summarize([]).totalScore).toBe(100);
     });
+
+    it('直したい音を、点を失った順に、外し方ごとにまとめて選ぶ', () => {
+        // ファ（3・5 番目）は 70 セント低い、レ（1 番目）は吹いていない、ソ（4 番目）は少し高いだけ
+        const spots = play((_, i) => (i === 3 || i === 5 ? -70 : i === 1 ? null : i === 4 ? 20 : 0)).findFixSpots();
+        expect(spots.map(s => [s.kind, s.count])).toEqual([['low', 2], ['missing', 1]]);
+        expect(Math.round(spots[0].cents)).toBe(-70);
+        expect(spots[1].start).toBeCloseTo(1);
+        expect(play(() => 0).findFixSpots()).toEqual([]);
+    });
 });

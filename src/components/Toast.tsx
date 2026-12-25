@@ -24,7 +24,8 @@ const actionColorMap = {
     info: 'bg-blue-500/30 hover:bg-blue-500/50 text-blue-200',
 };
 
-export function ToastContainer() {
+/** hidden = 結果画面を開いている間など、重ねて出したくないとき */
+export function ToastContainer({ hidden = false }: { hidden?: boolean }) {
     const [currentToasts, setCurrentToasts] = useState<Toast[]>([]);
 
     useEffect(() => {
@@ -33,7 +34,7 @@ export function ToastContainer() {
 
     const dismiss = useCallback((id: string) => dismissToast(id), []);
 
-    if (currentToasts.length === 0) return null;
+    if (hidden || currentToasts.length === 0) return null;
 
     return (
         <div className="fixed top-16 right-4 z-[300] flex flex-col gap-2 max-w-sm">
