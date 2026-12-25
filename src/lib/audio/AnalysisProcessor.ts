@@ -1,5 +1,12 @@
 import AnalysisWorker from './analysis.worker?worker';
 
+/** 解析に出した音が「いつのものか」。結果と一緒に返ってくる */
+export interface AnalysisStamp {
+    time: number;    // 曲の時刻（遅延補正済み）
+    wall: number;    // 実時間（秒）
+    graded: boolean; // 採点の対象か
+}
+
 export interface AnalysisResult {
     freq: number;
     conf: number;
@@ -7,6 +14,7 @@ export interface AnalysisResult {
     held?: boolean;
     rawFreq?: number;
     octaveShift?: number;
+    at?: AnalysisStamp;
 }
 
 export class AnalysisProcessor {
@@ -28,11 +36,11 @@ export class AnalysisProcessor {
         this.worker.postMessage({ type: 'init', payload: { sampleRate, analysisRate, holdMs } });
     }
 
-    processAsync(inputBuffer: Float32Array, guideFreq: number = 0, minRms?: number, externalRms?: number, octaveFree: boolean = true) {
+    processAsync(inputBuffer: Float32Array, guideFreq: number = 0, minRms?: number, externalRms?: number, octaveFree: boolean = true, at?: AnalysisStamp) {
         // Send buffer to worker for processing
         this.worker.postMessage({
             type: 'process',
-            payload: { buffer: inputBuffer, guideFreq, minRms, externalRms, octaveFree }
+            payload: { buffer: inputBuffer, guideFreq, minRms, externalRms, octaveFree, at }
         });
     }
 

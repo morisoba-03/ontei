@@ -1,12 +1,19 @@
 
+/** 採点方式の版。自己ベストは同じ版どうしでだけ比べる（1 = 〜v1.5.2、2 = 満点が取れる方式） */
+export const SCORE_VERSION = 2;
+
 export interface ScoreFrame {
-    time: number;
-    userPitch: number;
+    time: number;       // 曲の時刻（秒）。マイク遅延・解析窓を補正済み
+    wall: number;       // 実時間（秒）。ビブラートの速さなど、テンポに左右されない計算に使う
+    userPitch: number;  // 0 = お手本が鳴る時間に吹いていない
     guidePitch: number;
     diffCents: number;
     hasVibrato: boolean;
-    isStable: boolean;
+    centerCents?: number; // ビブラート中だけ: 揺れの中心のズレ
 }
+
+/** 判定に使うズレ。ビブラートは揺れの中心で見る（きれいにかけても音程が外れた扱いにしない） */
+const judged = (f: ScoreFrame) => f.centerCents ?? f.diffCents;
 
 // ノート単位の演奏品質（ヒートマップ用）
 export interface NoteHeat {
@@ -21,12 +28,11 @@ export interface ScoreResult {
     totalScore: number;
     radar: {
         pitch: number;      // 音程正確率
-        stability: number;  // 安定性
-        expressiveness: number; // 抑揚・表現力（今回はビブラートボーナス等）
-        rhythm: number;     // リズム（タイミング）
-        technique: number;  // テクニック（ビブラート回数等から算出）
+        stability: number;  // 安定性（高い・低いに関係なく、音の揺れの少なさ）
+        coverage: number;   // 吹けた長さ（お手本の音のうち、実際に吹けた割合）
     };
     tendency: number; // 平均ズレ (cent)。正なら#傾向、負ならb傾向
+    bonus: number; // ビブラート・しゃくりによる加点（0〜5）
     vibratoCount: number;
     scoopCount: number;
     vibratoSec: number;
@@ -51,118 +57,88 @@ import { PerformanceAdvisor } from './PerformanceAdvisor';
 
 // Helper for note names
 
+const mean = (a: number[]) => a.reduce((x, y) => x + y, 0) / (a.length || 1);
+
+/** 直線的な傾き（ゆっくりした音程の移動）を取り除いた残り */
+function detrend(t: number[], v: number[]): number[] {
+    const mt = mean(t), mv = mean(v);
+    let num = 0, den = 0;
+    for (let i = 0; i < t.length; i++) { num += (t[i] - mt) * (v[i] - mv); den += (t[i] - mt) ** 2; }
+    const k = den > 0 ? num / den : 0;
+    return v.map((x, i) => x - mv - k * (t[i] - mt));
+}
+
+const rmsOf = (a: number[]) => Math.sqrt(mean(a.map(x => x * x)));
+
 export class ScoreAnalyzer {
     private frames: ScoreFrame[] = [];
-    private vibratoBuffer: { t: number, p: number }[] = [];
-    private lastVibratoTime: number = 0;
-    private vibratoState: boolean = false;
-    private vibratoCount: number = 0;
-    private scoopCount: number = 0;
     private advisor = new PerformanceAdvisor();
 
-    // Config
-    private readonly VIBRATO_WINDOW = 0.5; // 0.5s window for detection
-    private readonly VIBRATO_DEPTH_MIN = 10; // cents (peak-to-peak)
-
-    constructor() { }
+    // 音の変わり目は口の動きと解析窓の都合で必ず曖昧になるため、前後これだけは採点しない（秒）
+    private static readonly EDGE_SEC = 0.07;
+    // 息継ぎや音の切れ目があっても、これだけ吹けていれば「吹けた長さ」は満点
+    private static readonly FULL_COVERAGE = 0.85;
+    // 音程: このズレ（セント）までは満点、ZERO_CENTS で 0 点。間はなだらかに下がる
+    private static readonly FULL_CENTS = 25;
+    private static readonly ZERO_CENTS = 75;
 
     reset() {
         this.frames = [];
-        this.vibratoBuffer = [];
-        this.vibratoState = false;
-        this.vibratoCount = 0;
-        this.scoopCount = 0;
     }
 
-    feed(time: number, userPitch: number, guidePitch: number): { isVibrato: boolean } {
-        if (userPitch <= 0) {
-            this.vibratoBuffer = [];
-            this.vibratoState = false;
-            return { isVibrato: false };
-        }
+    /**
+     * 1 回の解析結果を記録する。
+     * userPitch = 0 は「お手本が鳴っているのに吹いていない」として記録する（吹けた長さに使う）。
+     */
+    feed(time: number, userPitch: number, guidePitch: number, wall: number = time) {
+        if (!(guidePitch > 0)) return;
+        const voiced = userPitch > 0;
+        this.frames.push({
+            time,
+            wall,
+            userPitch: voiced ? userPitch : 0,
+            guidePitch,
+            diffCents: voiced ? 1200 * Math.log2(userPitch / guidePitch) : 0,
+            hasVibrato: false,
+        });
+    }
 
-        // Calculate diff
-        let diff = 0;
-        if (guidePitch > 0) {
-            diff = 1200 * Math.log2(userPitch / guidePitch);
-        }
-
-        // Detect Vibrato
-        this.vibratoBuffer.push({ t: time, p: userPitch });
-        // Keep window
-        const now = time;
-        this.vibratoBuffer = this.vibratoBuffer.filter(b => now - b.t <= this.VIBRATO_WINDOW);
-
-        let isVibrato = false;
-        if (this.vibratoBuffer.length > 5) {
-            // Simplified Vibrato Detection: count zero crossings of pitch derivative around mean
-            // 1. Calculate linear trend (detrend)
-            // 2. Check frequency of oscillation
-
-            // Convert to semi-tones or cents relative to first point for easier math
-            const b0 = this.vibratoBuffer[0];
-            const values = this.vibratoBuffer.map(b => 1200 * Math.log2(b.p / b0.p));
-
-            // Simple check: Magnitude of oscillation
-            const min = Math.min(...values);
-            const max = Math.max(...values);
-            const depth = max - min;
-
-            if (depth > this.VIBRATO_DEPTH_MIN && depth < 200) { // < 2 semitones
-                // Check periodicity (simple zero crossing of mean)
-                const mean = values.reduce((a, b) => a + b, 0) / values.length;
-                let crossings = 0;
-                for (let i = 1; i < values.length; i++) {
-                    if ((values[i] - mean) * (values[i - 1] - mean) < 0) crossings++;
-                }
-
-                // Frequency ~= crossings / 2 / window parameters
-                // If window is 0.5s, 3Hz = 1.5 cycles = 3 crossings
-                // 8Hz = 4 cycles = 8 crossings
-                if (crossings >= 3 && crossings <= 12) {
-                    isVibrato = true;
-                }
+    /** お手本の同じ音が続く区間ごとに分ける */
+    private segments(frames: ScoreFrame[] = this.frames): ScoreFrame[][] {
+        const out: ScoreFrame[][] = [];
+        let cur: ScoreFrame[] = [];
+        for (const f of frames) {
+            const p = cur[cur.length - 1];
+            if (p && (f.time < p.time || f.wall - p.wall > 0.15 ||
+                Math.abs(1200 * Math.log2(f.guidePitch / p.guidePitch)) > 80)) {
+                out.push(cur);
+                cur = [];
             }
+            cur.push(f);
         }
+        if (cur.length) out.push(cur);
+        return out;
+    }
 
-        // Hysteresis for vibrato state
-        if (isVibrato) {
-            if (!this.vibratoState) {
-                this.vibratoCount++;
-            }
-            this.vibratoState = true;
-            this.lastVibratoTime = now;
-        } else {
-            // Sustain state for a bit? No, strict.
-            if (now - this.lastVibratoTime > 0.2) {
-                this.vibratoState = false;
-            }
-        }
-
-        if (guidePitch > 0) {
-            this.frames.push({
-                time,
-                userPitch,
-                guidePitch,
-                diffCents: diff,
-                hasVibrato: this.vibratoState,
-                isStable: Math.abs(diff) < 40 // simple threshold
-            });
-        }
-
-        return { isVibrato: this.vibratoState };
+    /** 区間の前後（音の変わり目）を除いた部分 */
+    private core(seg: ScoreFrame[]): ScoreFrame[] {
+        const s = seg[0].wall, e = seg[seg.length - 1].wall;
+        const trim = Math.min(ScoreAnalyzer.EDGE_SEC, (e - s) * 0.25);
+        return seg.filter(f => f.wall >= s + trim && f.wall <= e - trim);
     }
 
     summarize(phrases: import('./types').Phrase[] = []): ScoreResult {
-        // Calculate phrase scores if not already done in real-time
-        this.calculatePhraseScores(phrases);
+        const segs = this.segments();
+        const cores = segs.map(s => this.core(s));
+        const graded = cores.flat();
+        const valid = graded.filter(f => f.userPitch > 0);
 
-        const totalFrames = this.frames.length;
-        if (totalFrames === 0) {
+        if (valid.length === 0) {
             return {
                 totalScore: 0,
-                radar: { pitch: 0, stability: 0, expressiveness: 0, rhythm: 0, technique: 0 },
+                radar: { pitch: 0, stability: 0, coverage: 0 },
                 tendency: 0,
+                bonus: 0,
                 vibratoCount: 0,
                 scoopCount: 0,
                 vibratoSec: 0,
@@ -175,84 +151,118 @@ export class ScoreAnalyzer {
             };
         }
 
-        const validFrames = this.frames.filter(f => f.userPitch > 0 && f.guidePitch > 0);
-        const guideActiveFrames = this.frames.filter(f => f.guidePitch > 0).length;
+        const vib = this.detectVibrato(segs);
+        const pitchScore = this.calculatePitchScore(valid);
+        const stabilityScore = this.calculateStabilityScore(cores);
+        const coverageScore = this.calculateCoverage(graded);
 
-        const pitchScore = this.calculatePitchScore(validFrames);
-        const stabilityScore = this.calculateStabilityScore(validFrames);
+        let scoopCount = 0;
+        const phraseScores: import('./types').PhraseResult[] = [];
+        for (const phrase of phrases) {
+            const r = this.gradePhrase(phrase, this.frames);
+            if (!r) continue;
+            if (r.scoop) scoopCount++;
+            phraseScores.push(r.result);
+        }
 
-        // Technique: Vibrato + Scoop
-        const vibratoBonus = this.vibratoCount * 10;
-        const scoopBonus = this.scoopCount * 5;
-        const techniqueScore = Math.min(100, vibratoBonus + scoopBonus);
+        const avgDiff = mean(valid.map(f => f.diffCents));
 
-        // Rhythm: Percentage of frames where user sang while guide was active
-        const rhythmScore = guideActiveFrames > 0
-            ? (validFrames.length / guideActiveFrames) * 100
-            : 0;
-
-        const avgDiff = validFrames.reduce((acc, f) => acc + f.diffCents, 0) / (validFrames.length || 1);
-
-        const totalScore = Math.round(
-            pitchScore * 0.4 +
-            stabilityScore * 0.2 +
-            rhythmScore * 0.2 +
-            techniqueScore * 0.2
-        );
-
-        // Generate Advice
-        const advice = this.advisor.analyze(this.frames, this.vibratoCount);
-
-        // Analyze Weak Notes
-        const weakNotes = this.analyzeWeakNotes(validFrames);
+        // 真っすぐ正確に吹けば満点。ビブラート・しゃくりは減点を少し補うボーナス（最大 5 点）
+        const bonus = Math.min(5, vib.count + scoopCount);
+        // 吹けた長さは掛け算。半分しか吹いていなければ、どれだけ正確でも約半分の点になる
+        const totalScore = Math.min(100, Math.round(
+            (pitchScore * 0.65 + stabilityScore * 0.35 + bonus) * coverageScore / 100
+        ));
 
         return {
-            totalScore: Math.min(100, Math.max(0, totalScore)),
+            totalScore,
             radar: {
                 pitch: Math.round(pitchScore),
                 stability: Math.round(stabilityScore),
-                expressiveness: Math.round(techniqueScore),
-                rhythm: Math.round(rhythmScore),
-                technique: Math.round(techniqueScore)
+                coverage: Math.round(coverageScore),
             },
             tendency: avgDiff,
-            vibratoCount: this.vibratoCount,
-            scoopCount: this.scoopCount,
-            vibratoSec: 0,
+            bonus,
+            vibratoCount: vib.count,
+            scoopCount,
+            vibratoSec: vib.seconds,
             notesHit: 0,
             notesTotal: 0,
-            comment: this.getComment(totalScore, { pitch: pitchScore, stability: stabilityScore, rhythm: rhythmScore, expressiveness: techniqueScore }, avgDiff),
-            advice,
-            phraseScores: this.phraseScores,
-            weakNotes
+            comment: this.getComment(totalScore, { pitch: pitchScore, stability: stabilityScore, coverage: coverageScore }, avgDiff),
+            advice: this.advisor.analyze(valid, vib.count, stabilityScore),
+            phraseScores,
+            weakNotes: this.analyzeWeakNotes(valid)
         };
     }
 
+    /** 演奏中のフレーズ評価。ループで繰り返したときは直近の 1 回だけを見る */
+    scorePhrase(phrase: import('./types').Phrase): import('./types').PhraseResult | null {
+        let i = this.frames.length;
+        while (i > 0 && (i === this.frames.length || this.frames[i - 1].time <= this.frames[i].time)
+            && this.frames[i - 1].time >= phrase.startTime) i--;
+        return this.gradePhrase(phrase, this.frames.slice(i))?.result ?? null;
+    }
+
     // ガイドノートごとの平均ズレ・ブレ幅を集計してヒートマップ用データを返す。
-    // frames.diffCents は feed() 時にガイド周波数（オクターブ/移調/A4 反映済み）基準で計算済みなので、
-    // 時間窓でバケツ分けするだけでよい。
+    // time はお手本を引いた時刻と同じ基準なので、時間窓で分けるだけでよい。
     computeHeatmap(notes: { time: number; duration: number; midi: number; role?: string }[]): NoteHeat[] {
+        const frames = this.segments().flatMap(s => this.core(s))
+            .filter(f => f.userPitch > 0)
+            .sort((a, b) => a.time - b.time);
         const out: NoteHeat[] = [];
         for (const n of notes) {
-            if (n.role && n.role !== 'call' && n.role !== 'practice') continue;
-            const fs = this.frames.filter(f =>
-                f.userPitch > 0 && f.guidePitch > 0 &&
-                f.time >= n.time && f.time <= n.time + n.duration
-            );
-            if (fs.length < 2) continue;
-            const mean = fs.reduce((a, f) => a + f.diffCents, 0) / fs.length;
-            const avgCents = fs.reduce((a, f) => a + Math.abs(f.diffCents), 0) / fs.length;
-            const stdCents = Math.sqrt(fs.reduce((a, f) => a + (f.diffCents - mean) ** 2, 0) / fs.length);
-            out.push({ time: n.time, midi: n.midi, avgCents, stdCents, count: fs.length });
+            let lo = 0, hi = frames.length;
+            while (lo < hi) { const m = (lo + hi) >> 1; if (frames[m].time < n.time) lo = m + 1; else hi = m; }
+            const d: number[] = [];
+            for (let i = lo; i < frames.length && frames[i].time <= n.time + n.duration; i++) d.push(judged(frames[i]));
+            if (d.length < 2) continue;
+            const m = mean(d);
+            out.push({
+                time: n.time,
+                midi: n.midi,
+                avgCents: mean(d.map(Math.abs)),
+                stdCents: Math.sqrt(mean(d.map(x => (x - m) ** 2))),
+                count: d.length,
+            });
         }
         return out;
+    }
+
+    /** 曲のうち、お手本に沿って演奏した音の割合（0〜1）。途中で止めた演奏を自己ベストにしないために使う */
+    playedRatio(notes: { time: number; duration: number }[]): number {
+        if (notes.length === 0) return 0;
+        const times = this.frames.map(f => f.time).sort((a, b) => a - b);
+        let n = 0;
+        for (const note of notes) {
+            let lo = 0, hi = times.length;
+            while (lo < hi) { const m = (lo + hi) >> 1; if (times[m] < note.time) lo = m + 1; else hi = m; }
+            if (lo < times.length && times[lo] <= note.time + note.duration) n++;
+        }
+        return n / notes.length;
+    }
+
+    /** 音を外している箇所（音ごと、長い音は約 0.5 秒ごと）。変わり目の一瞬のズレは含めない */
+    findBadSpans(toleranceCents: number): { start: number; end: number; frames: number; avgCents: number }[] {
+        const out: { start: number; end: number; frames: number; avgCents: number }[] = [];
+        for (const seg of this.segments()) {
+            for (const c of this.chunks(this.core(seg).filter(f => f.userPitch > 0))) {
+                const bad = c.filter(f => Math.abs(judged(f)) > toleranceCents);
+                if (bad.length < 2 || bad.length < c.length * 0.4) continue;
+                out.push({
+                    start: c[0].time,
+                    end: c[c.length - 1].time,
+                    frames: bad.length,
+                    avgCents: mean(bad.map(f => Math.abs(judged(f)))),
+                });
+            }
+        }
+        return out.sort((a, b) => a.start - b.start);
     }
 
     private analyzeWeakNotes(frames: ScoreFrame[]): { noteIndex: number; diff: number; count: number }[] {
         const stats: { [key: number]: { sum: number; count: number } } = {};
 
         frames.forEach(f => {
-            if (f.guidePitch <= 0) return;
             // Convert Hz to Note Name
             const midi = Math.round(69 + 12 * Math.log2(f.guidePitch / 440));
             const noteIndex = (midi % 12 + 12) % 12; // 0-11, ensure positive
@@ -274,88 +284,149 @@ export class ScoreAnalyzer {
             .slice(0, 3); // Top 3
     }
 
-    private phraseScores: import('./types').PhraseResult[] = [];
+    private gradePhrase(phrase: import('./types').Phrase, source: ScoreFrame[]): { result: import('./types').PhraseResult; scoop: boolean } | null {
+        const frames = source.filter(f => f.time >= phrase.startTime && f.time <= phrase.endTime);
+        if (frames.length === 0) return null;
 
-    private calculatePhraseScores(phrases: import('./types').Phrase[]) {
-        this.phraseScores = [];
-        this.scoopCount = 0; // Reset for recalculation based on phrases
+        // しゃくり: 出だし 0.3 秒で、50 セント以上低い所から目標の音へ上がっている
+        const attack = frames.filter(f => f.userPitch > 0 && f.time - phrase.startTime < 0.3);
+        let scoop = false;
+        if (attack.length > 3) {
+            const from = attack[0].diffCents;
+            const to = attack[attack.length - 1].diffCents;
+            scoop = from < -50 && to > from + 30 && Math.abs(to) < 50;
+        }
 
-        if (!phrases || phrases.length === 0) return;
-
-        phrases.forEach(phrase => {
-            const phraseFrames = this.frames.filter(f => f.time >= phrase.startTime && f.time <= phrase.endTime);
-            const valid = phraseFrames.filter(f => f.userPitch > 0 && f.guidePitch > 0);
-
-            if (phraseFrames.length === 0) return;
-
-            let score = 0;
-            if (valid.length > 0) {
-                // Scoop Detection Logic (Portamento support)
-                // Check first few frames (e.g., first 300ms)
-                const attackDuration = 0.3;
-                const attackFrames = valid.filter(f => f.time - phrase.startTime < attackDuration);
-
-                if (attackFrames.length > 3) {
-                    // Check if starting low and rising
-                    const startDiff = attackFrames[0].diffCents; // Should be negative (flat)
-                    const endDiff = attackFrames[attackFrames.length - 1].diffCents;
-
-                    // Condition 1: Starts significantly flat (-200 to -50 cents)
-                    // Condition 2: Ends closer to target (improving)
-                    // Condition 3: Monotonic increase in pitch (roughly)
-                    if (startDiff < -50 && endDiff > startDiff + 30 && Math.abs(endDiff) < 50) {
-                        this.scoopCount++;
-
-                        // Bonus: treat attack frames as hits without mutating shared frame objects
-                        const attackSet = new Set(attackFrames);
-                        const validWithBonus = valid.map(f =>
-                            attackSet.has(f) ? { ...f, diffCents: 0 } : f
-                        );
-                        score = this.calculatePitchScore(validWithBonus);
-                    } else {
-                        score = this.calculatePitchScore(valid);
-                    }
-                } else {
-                    score = this.calculatePitchScore(valid);
-                }
-            }
-
-            let evalText: 'Perfect' | 'Good' | 'Bad' = 'Bad';
-            if (score >= 90) evalText = 'Perfect';
-            else if (score >= 70) evalText = 'Good';
-
-            this.phraseScores.push({
+        const segs = this.segments(frames);
+        this.detectVibrato(segs);
+        const graded = segs.flatMap(s => this.core(s));
+        const skip = scoop ? new Set(attack) : null;
+        const valid = graded.filter(f => f.userPitch > 0 && !skip?.has(f));
+        // 吹けなかった分も下がるように、音程の正確さ × 吹けた長さ
+        const score = Math.round(this.calculatePitchScore(valid) * this.calculateCoverage(graded) / 100);
+        return {
+            scoop,
+            result: {
                 phraseId: phrase.id,
                 startTime: phrase.startTime,
-                score: Math.round(score),
-                evaluation: evalText
-            });
-        });
+                score,
+                evaluation: score >= 90 ? 'Perfect' : score >= 70 ? 'Good' : 'Bad',
+            },
+        };
     }
 
-    private calculatePitchScore(frames: ScoreFrame[]): number {
-        if (frames.length === 0) return 0;
-        const total = frames.length;
-        // Count frames within 50 cents (semitone half)
-        const hit = frames.filter(f => Math.abs(f.diffCents) < 50).length;
-        return (hit / total) * 100;
+    private calculatePitchScore(valid: ScoreFrame[]): number {
+        if (valid.length === 0) return 0;
+        const { FULL_CENTS, ZERO_CENTS } = ScoreAnalyzer;
+        return mean(valid.map(f => Math.max(0, Math.min(1, (ZERO_CENTS - Math.abs(judged(f))) / (ZERO_CENTS - FULL_CENTS))))) * 100;
     }
 
-    private calculateStabilityScore(frames: ScoreFrame[]): number {
-        if (frames.length === 0) return 0;
-        const stable = frames.filter(f => f.isStable && !f.hasVibrato).length;
-        const nonVibratoFrames = frames.filter(f => !f.hasVibrato).length;
-        return nonVibratoFrames > 0 ? (stable / nonVibratoFrames) * 100 : 100;
+    private calculateCoverage(graded: ScoreFrame[]): number {
+        if (graded.length === 0) return 0;
+        const voiced = graded.filter(f => f.userPitch > 0).length / graded.length;
+        return Math.min(1, voiced / ScoreAnalyzer.FULL_COVERAGE) * 100;
     }
 
-    private getComment(score: number, radar: { pitch: number; stability: number; rhythm: number; expressiveness: number }, tendency: number): string {
+    /** 約 0.5 秒ごとに区切る */
+    private chunks(frames: ScoreFrame[]): ScoreFrame[][] {
+        const out: ScoreFrame[][] = [];
+        for (const f of frames) {
+            const c = out[out.length - 1];
+            if (c && f.wall - c[0].wall < 0.5) c.push(f); else out.push([f]);
+        }
+        return out;
+    }
+
+    /**
+     * 安定性: お手本より高い・低いは問わず、一つの音の中での細かい揺れだけを測る。
+     * 揺れ（標準偏差）10 セント以下で満点、50 セントで 0 点。ビブラートは揺れとして数えない。
+     */
+    private calculateStabilityScore(cores: ScoreFrame[][]): number {
+        let sum = 0, weight = 0;
+        for (const core of cores) {
+            for (const c of this.chunks(core.filter(f => f.userPitch > 0 && !f.hasVibrato))) {
+                if (c.length < 4) continue;
+                const wobble = rmsOf(detrend(c.map(f => f.wall), c.map(f => f.diffCents)));
+                sum += Math.max(0, Math.min(1, (50 - wobble) / 40)) * c.length;
+                weight += c.length;
+            }
+        }
+        return weight > 0 ? (sum / weight) * 100 : 100;
+    }
+
+    /**
+     * ビブラート検出: 約 3.5〜8.5Hz で「規則的に」繰り返す揺れだけを数える。
+     * 自然な不規則な揺れと区別するため、1 周期ずらした波形どうしが似ているか（自己相関）を見る。
+     * 該当フレームに hasVibrato を付け、かけた回数（音ごとのまとまり）と合計秒数を返す。
+     */
+    private detectVibrato(segs: ScoreFrame[][]): { count: number; seconds: number } {
+        const DT = 1 / 60;
+        let count = 0, seconds = 0;
+        for (const seg of segs) {
+            for (const f of seg) { f.hasVibrato = false; f.centerCents = undefined; }
+            const runs: ScoreFrame[][] = [];
+            for (const f of this.core(seg)) {
+                if (!(f.userPitch > 0)) continue;
+                const r = runs[runs.length - 1];
+                if (r && f.wall - r[r.length - 1].wall < 0.1) r.push(f); else runs.push([f]);
+            }
+            for (const run of runs) {
+                const t0 = run[0].wall;
+                const n = Math.floor((run[run.length - 1].wall - t0) / DT);
+                if (n < 24) continue; // 0.4 秒未満では判断できない
+                // 一定間隔に並べ直す
+                const v: number[] = [];
+                for (let i = 0, k = 0; i < n; i++) {
+                    const t = t0 + i * DT;
+                    while (k < run.length - 2 && run[k + 1].wall < t) k++;
+                    const a = run[k], b = run[k + 1];
+                    const w = b.wall > a.wall ? Math.max(0, Math.min(1, (t - a.wall) / (b.wall - a.wall))) : 0;
+                    v.push(a.diffCents * (1 - w) + b.diffCents * w);
+                }
+                const win = Math.min(36, n);
+                const hit = new Uint8Array(n);
+                for (let s = 0; s + win <= n; s += 3) {
+                    const idx = Array.from({ length: win }, (_, i) => i);
+                    const x = detrend(idx, v.slice(s, s + win));
+                    const amp = rmsOf(x);
+                    if (amp < 8 || amp > 110) continue; // 山から谷まで約 23〜310 セント
+                    let peak = -1, valley = 1;
+                    for (let lag = 3; lag <= 17; lag++) {
+                        let xy = 0, xx = 0, yy = 0;
+                        for (let i = 0; i + lag < win; i++) {
+                            xy += x[i] * x[i + lag]; xx += x[i] ** 2; yy += x[i + lag] ** 2;
+                        }
+                        const r = xy / (Math.sqrt(xx * yy) || 1);
+                        if (lag >= 7) { if (valley < -0.6) peak = Math.max(peak, r); }
+                        valley = Math.min(valley, r);
+                    }
+                    if (peak > 0.75) hit.fill(1, s, s + win);
+                }
+                for (let i = 0; i < n; i++) if (hit[i]) { seconds += DT; if (!hit[i - 1]) count++; }
+                let span: ScoreFrame[] = [];
+                const close = () => {
+                    const center = mean(span.map(f => f.diffCents));
+                    for (const f of span) f.centerCents = center;
+                    span = [];
+                };
+                for (const f of run) {
+                    f.hasVibrato = !!hit[Math.min(n - 1, Math.round((f.wall - t0) / DT))];
+                    if (f.hasVibrato) span.push(f); else close();
+                }
+                close();
+            }
+        }
+        return { count, seconds };
+    }
+
+    private getComment(score: number, radar: { pitch: number; stability: number; coverage: number }, tendency: number): string {
         const pick = (arr: string[]) => arr[Math.floor(Math.random() * arr.length)];
 
         // 弱点に応じた具体的なコメント（スコアが低い場合）
         if (score < 80) {
-            const weakestArea = radar.pitch <= radar.stability && radar.pitch <= radar.rhythm ? 'pitch'
-                : radar.stability <= radar.pitch && radar.stability <= radar.rhythm ? 'stability'
-                : 'rhythm';
+            const weakestArea = radar.pitch <= radar.stability && radar.pitch <= radar.coverage ? 'pitch'
+                : radar.stability <= radar.pitch && radar.stability <= radar.coverage ? 'stability'
+                : 'coverage';
 
             if (weakestArea === 'pitch' && radar.pitch < 65) return pick([
                 "音程が外れやすい状態です。ガイドの音をよく耳で追いながら、焦らずゆっくり吹いてみましょう。",
@@ -372,16 +443,16 @@ export class ScoreAnalyzer {
                 "音が震えてしまっています。ロングトーン練習でお腹から均一に息を出す感覚を養いましょう。",
                 "フレーズの途中でピッチが揺れています。最後の音まで息をしっかり支える意識を持ちましょう。",
                 "まっすぐ1音を長く吹く練習を毎日やってみましょう。安定感の土台になります。",
-                "一定の強さで吹き続ける練習が効果的です。メトロノームに合わせてリズム練習も合わせましょう。",
+                "一定の強さで吹き続ける練習が効果的です。まずは楽に出る高さの音で試しましょう。",
                 "音の揺れは息のコントロールが鍵です。腹式呼吸を意識しながら、じっくり基礎を固めましょう。",
                 "緊張や力みが音の揺れにつながります。深く息を吸って、肩の力を抜いてから吹いてみましょう。",
             ]);
 
-            if (weakestArea === 'rhythm' && radar.rhythm < 65) return pick([
-                "音の入りタイミングがズレています。ガイドのリズムを手や足でたたきながら練習してみましょう。",
-                "吹くタイミングが早めか遅めになっています。カウントを声に出しながら練習すると改善します。",
-                "リズムを体で感じることが大切です。メトロノームに合わせて、まず体でリズムを刻んでみましょう。",
-                "音の長さ（音価）を意識して吹いていますか？楽譜のリズムをあらためて確認してみましょう。",
+            if (weakestArea === 'coverage' && radar.coverage < 65) return pick([
+                "吹けていない音が多くありました。テンポを落として、まずは全部の音を鳴らすことを目標にしましょう。",
+                "音が途中で切れている箇所があります。お手本の音の終わりまで息を保ってみましょう。",
+                "息継ぎの場所を先に決めておくと、音の抜けが減ります。フレーズの切れ目で素早く吸いましょう。",
+                "音が拾えていない箇所があります。スマホを少し近づけるか、もう少しはっきり吹いてみましょう。",
             ]);
 
             if (Math.abs(tendency) > 25) {
@@ -402,7 +473,7 @@ export class ScoreAnalyzer {
 
         // スコア帯別コメント
         if (score >= 95) return pick([
-            "完璧に近い演奏です！音程・安定性・リズムすべてが高水準でした。このレベルを維持し続けてください。",
+            "完璧に近い演奏です！音程・安定性・吹けた長さのすべてが高水準でした。このレベルを維持し続けてください。",
             "驚異的な精度です。ガイドメロディへの追従が完璧で、聴いていて心地よい演奏でした。",
             "素晴らしいコントロール！口笛の魅力を最大限に引き出せています。",
             "まさに達人の域！ピッチの揺れがほとんどなく、美しい演奏でした。",

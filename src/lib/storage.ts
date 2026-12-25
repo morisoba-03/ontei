@@ -1,3 +1,4 @@
+import type { BestRun } from './syncMerge';
 import type { PresetSong } from './presetSongs';
 
 /** IndexedDB に保存する曲（同期用に updatedAt を持つ） */
@@ -124,7 +125,7 @@ export const storage = {
     },
 
     // 曲ごとのベスト記録（スコア + ピッチ軌跡ゴースト）。キーは曲のシグネチャ。
-    async saveBestRun(sig: string, data: { score: number; ghost: unknown[] }, opts: { fromSync?: boolean } = {}) {
+    async saveBestRun(sig: string, data: BestRun, opts: { fromSync?: boolean } = {}) {
         await this._put(`best_${sig}`, data);
         if (!opts.fromSync) notifyChange();
     },
@@ -139,8 +140,8 @@ export const storage = {
         if (!opts.fromSync) notifyChange();
     },
 
-    async loadBestRun(sig: string): Promise<{ score: number; ghost: unknown[] } | null> {
-        const result = await this._get<{ score: number; ghost: unknown[] }>(`best_${sig}`);
+    async loadBestRun(sig: string): Promise<BestRun | null> {
+        const result = await this._get<BestRun>(`best_${sig}`);
         return result && typeof result.score === 'number' ? result : null;
     },
 

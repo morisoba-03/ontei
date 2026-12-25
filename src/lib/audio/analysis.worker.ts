@@ -11,9 +11,9 @@ self.onmessage = (e: MessageEvent) => {
         sampleRate = payload.sampleRate;
         if (payload.analysisRate) analyzer.setAnalysisRate(payload.analysisRate, payload.holdMs);
     } else if (type === 'process') {
-        const { buffer, guideFreq, minRms, externalRms, octaveFree } = payload;
+        const { buffer, guideFreq, minRms, externalRms, octaveFree, at } = payload;
         const result: PitchResult = analyzer.analyze(buffer, sampleRate, { guideFreq, minRms, externalRms, octaveFree });
-        self.postMessage({ type: 'result', payload: { ...result, guideFreq } });
+        self.postMessage({ type: 'result', payload: { ...result, guideFreq, at } });
     } else if (type === 'reset') {
         analyzer.reset();
     }
